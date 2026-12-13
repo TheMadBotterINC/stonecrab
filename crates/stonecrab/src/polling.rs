@@ -631,6 +631,24 @@ mod tests {
             Some(ErrorKind::Unsupported(Operation::Subscribe)),
             "an event subscription cannot be polled"
         );
+        let native = SubscribeRequest::builder(
+            limits,
+            SubscriptionKind::ChangeOfState,
+            QueuePolicy::Backpressure,
+        )
+        .tag_with_options(
+            tag.clone(),
+            crate::SubscribeOptions::default().with_server_queue_size(8),
+        )
+        .build()
+        .expect("native request");
+        assert_eq!(
+            Plan::new(&native, limits, &clock)
+                .err()
+                .map(|error| error.kind()),
+            Some(ErrorKind::Unsupported(Operation::Subscribe)),
+            "a device queue cannot be emulated by changing a polling interval"
+        );
         let wide = ResourceLimits::builder()
             .max_items_per_request(2)
             .build()
