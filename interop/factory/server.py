@@ -6,6 +6,8 @@ import asyncio
 import os
 import signal
 from contextlib import AsyncExitStack
+from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from asyncua import Server, ua
@@ -65,11 +67,14 @@ async def modbus(stack, line, host, port, framer, blocks):
     stack.push_async_callback(peer.shutdown)
 
 
-def reader(line, name, index):
-    def value(_node, _attribute):
-        word = getattr(line.current, name)[index]
-        return ua.DataValue(ua.Variant(word, ua.VariantType.UInt16))
-    return value
+async def publish(variables, sample):
+    """Notify monitored items, keeping one source timestamp for the whole tick."""
+    sampled = datetime.now(timezone.utc)
+    for node, word in zip(variables, sample.cnc + sample.motor, strict=True):
+        # This local write runs as the server. Clients only have read permission.
+        await node.write_value(ua.DataValue(
+            ua.Variant(word, ua.VariantType.UInt16), SourceTimestamp=sampled,
+        ))
 
 
 async def opcua(stack, line, host, port):
@@ -82,21 +87,24 @@ async def opcua(stack, line, host, port):
     peer.set_security_policy([ua.SecurityPolicyType.NoSecurity])
     peer.set_identity_tokens([ua.AnonymousIdentityToken])
     ns = await peer.register_namespace("urn:stonecrab:factory")
+    variables = []
     for name, labels in (
         ("CNC", ("Speed", "Status", "Load", "Count")),
         ("Motor", ("Vibration", "Status", "Temperature", "Runtime")),
     ):
         asset = await peer.nodes.objects.add_object(ua.NodeId(name, ns), ua.QualifiedName(name, ns))
-        for index, label in enumerate(labels):
+        for label in labels:
             variable = await asset.add_variable(
                 ua.NodeId(f"{name}/{label}", ns), ua.QualifiedName(label, ns),
                 0, varianttype=ua.VariantType.UInt16,
             )
-            peer.set_attribute_value_callback(variable.nodeid, reader(line, name.lower(), index))
+            variables.append(variable)
+    await publish(variables, line.current)
     await stack.enter_async_context(peer)
+    return variables
 
 
-async def serve(options, ready=print):
+async def serve(options, ready=partial(print, flush=True)):
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -107,7 +115,7 @@ async def serve(options, ready=print):
         await modbus(stack, line, host, options.modbus, FramerType.SOCKET,
                      {0: "boiler", 10: "meter", 20: "environment"})
         await modbus(stack, line, host, options.rtu, FramerType.RTU, {0: "conveyor"})
-        await opcua(stack, line, host, options.opcua)
+        variables = await opcua(stack, line, host, options.opcua)
         ready(f"READY scenario={options.scenario} TCP={options.modbus} "
               f"RTU={options.rtu} OPCUA={options.opcua}")
         while not stop.is_set():
@@ -115,6 +123,7 @@ async def serve(options, ready=print):
                 await asyncio.wait_for(stop.wait(), timeout=1 / HZ)
             except TimeoutError:
                 line.advance()
+                await publish(variables, line.current)
 
 
 def options():

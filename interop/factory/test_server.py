@@ -7,7 +7,7 @@ import runpy
 import socket
 import sys
 import unittest
-from contextlib import AsyncExitStack, ExitStack, redirect_stderr
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, redirect_stderr
 from io import StringIO
 from unittest.mock import patch
 
@@ -59,6 +59,16 @@ def temporary_ports():
     return ports
 
 
+class Changes:
+    """Only collect notifications received through a real Publish response."""
+
+    def __init__(self):
+        self.events = asyncio.Queue(maxsize=64)
+
+    def datachange_notification(self, node, word, data):
+        self.events.put_nowait((node.nodeid.Identifier, word, data.monitored_item.Value))
+
+
 class Wire(unittest.IsolatedAsyncioTestCase):
     async def test_bind_failure_is_reported(self):
         async with AsyncExitStack() as stack:
@@ -69,10 +79,11 @@ class Wire(unittest.IsolatedAsyncioTestCase):
                     await server.modbus(stack, server.Line("normal"), LOCAL,
                                         sock.getsockname()[1], FramerType.SOCKET, {0: "boiler"})
 
-    async def test_real_clients_and_shutdown(self):
+    @asynccontextmanager
+    async def running_line(self, scenario):
         tcp, rtu, opcua = temporary_ports()
         args = ["server.py", "--modbus", str(tcp), "--rtu", str(rtu),
-                "--opcua", str(opcua), "--scenario", "faults"]
+                "--opcua", str(opcua), "--scenario", scenario]
         with patch.object(sys, "argv", args):
             opts = server.options()
         loop = asyncio.get_running_loop()
@@ -82,8 +93,15 @@ class Wire(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(20), asyncio.TaskGroup() as tasks:
             with patch.object(loop, "add_signal_handler") as signals:
                 tasks.create_task(server.serve(opts, ready.set_result))
-                self.assertIn("READY scenario=faults", await ready)
+                self.assertIn(f"READY scenario={scenario}", await ready)
                 stop = signals.call_args.args[1]
+            try:
+                yield tcp, rtu, opcua
+            finally:
+                stop()
+
+    async def test_real_clients_and_shutdown(self):
+        async with self.running_line("faults") as (tcp, rtu, opcua):
             async with (Client(f"opc.tcp://{LOCAL}:{opcua}/") as client,
                         AsyncModbusTcpClient(LOCAL, port=tcp) as mb,
                         AsyncModbusTcpClient(LOCAL, port=rtu, framer=FramerType.RTU) as belt):
@@ -109,4 +127,31 @@ class Wire(unittest.IsolatedAsyncioTestCase):
                     if len(set(flags)) == 1 and phases[-1:] != flags[:1]:
                         phases.append(flags[0])
                     await asyncio.sleep(0.1)
-            stop()
+
+    async def test_publish_delivers_changes_without_reads(self):
+        async with self.running_line("normal") as (_, _, port):
+            async with Client(f"opc.tcp://{LOCAL}:{port}/") as client:
+                changes = Changes()
+                subscription = await client.create_subscription(50, changes)
+                labels = ("CNC/Speed", "Motor/Vibration")
+                nodes = [client.get_node(f"ns=2;s={label}") for label in labels]
+                try:
+                    handles = await subscription.subscribe_data_change(nodes, queuesize=4)
+                    # Match by source timestamp even when subscription setup crosses a tick.
+                    samples = {}
+                    async with asyncio.timeout(5):
+                        while len([row for row in samples.values() if len(row) == 2]) < 2:
+                            label, word, data = await changes.events.get()
+                            self.assertIn(label, labels)
+                            self.assertIsNotNone(data.SourceTimestamp)
+                            self.assertTrue(data.StatusCode.is_good())
+                            self.assertEqual(data.Value.VariantType, ua.VariantType.UInt16)
+                            samples.setdefault(data.SourceTimestamp, {})[label] = word
+                    pairs = [samples[t] for t in sorted(samples) if len(samples[t]) == 2]
+                    for label in labels:
+                        self.assertNotEqual(pairs[0][label], pairs[1][label])
+                    for row in pairs:
+                        self.assertEqual(row["CNC/Speed"], 1200 + 4 * (row["Motor/Vibration"] - 90))
+                    await subscription.unsubscribe(handles)
+                finally:
+                    await subscription.delete()
