@@ -5,7 +5,7 @@
 //! lock is always taken first: the producer it guards takes the queue's lock while it is
 //! polled, and nothing takes the poller's lock while it holds the queue's.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use crate::future::{WakerSlots, wake_all};
 use crate::{
-    ErrorKind, OpFuture, PlcError, QueuePolicy, ReadItem, ResourceLimits, Result, SubscriptionMode,
+    ErrorKind, ItemError, OpFuture, PlcError, QueuePolicy, ReadItem, ResourceLimits, Result,
+    SubscriptionMode, TagId,
 };
 
 /// Events a subscription gave up, by cause, since it started.
@@ -49,6 +50,12 @@ pub struct LossCounters {
     /// tick is never made up later (SPEC.md: skip missed ticks instead of flooding a
     /// recovering device).
     pub skipped: u64,
+    /// Server overflow indications. A single indication can represent several lost samples.
+    pub server_overflow: u64,
+    /// Missing sequence numbers reported by a native producer.
+    pub sequence_gaps: u64,
+    /// Notifications the producer could not interpret or associate with a tag.
+    pub unknown_notifications: u64,
 }
 
 /// The queue both ends share, guarded by its own mutex (see the module documentation).
@@ -58,6 +65,7 @@ struct Queue {
     policy: QueuePolicy,
     loss: LossCounters,
     sender_gone: bool,
+    end_reason: Option<ErrorKind>,
     receiver_gone: bool,
     /// Wakers of `recv` futures waiting for an event or the end.
     consumers: WakerSlots,
@@ -195,8 +203,9 @@ impl Shared {
 /// closes or fails. [`unsubscribe`](Self::unsubscribe) and `drop` end it at once; events
 /// still queued are discarded by that choice and are not counted as loss. When the
 /// connection ends it, the producer stops and [`recv`](Self::recv) still delivers every
-/// queued event before it reports the end with `None`; the reason is the connection's
-/// state. A reconnect does not end it (ADR-0020 decision 6).
+/// queued event before it reports the end with `None`. A polling subscription
+/// survives reconnect (ADR-0020 decision 6). A native producer can end the stream
+/// with a typed [reason](Self::end_reason) requiring a fresh subscription.
 ///
 /// # Polling
 /// A polling subscription that a driver of this crate returns owns its producer future:
@@ -261,6 +270,8 @@ impl Shared {
 pub struct Subscription {
     shared: Arc<Shared>,
     mode: SubscriptionMode,
+    max_items: NonZeroUsize,
+    refused: BTreeMap<TagId, ItemError>,
     interval: Option<Duration>,
     /// The producer this subscription drives, if it drives one; `None` once it ended.
     poller: Mutex<Option<Driven>>,
@@ -284,6 +295,41 @@ impl Subscription {
     #[must_use]
     pub const fn interval(&self) -> Option<Duration> {
         self.interval
+    }
+
+    /// Per-tag setup refusals, independent of the event queue and its loss policy.
+    #[must_use]
+    pub const fn refused(&self) -> &BTreeMap<TagId, ItemError> {
+        &self.refused
+    }
+
+    /// Record one refused native item before handing the subscription to its consumer.
+    ///
+    /// # Errors
+    /// Returns `InvalidConfig` for polling or duplicate identifiers and `ResourceLimit`
+    /// if the connection's maximum number of requested items would be exceeded.
+    pub fn with_refusal(mut self, id: TagId, error: ItemError) -> Result<Self> {
+        if self.mode != SubscriptionMode::Native || self.refused.contains_key(&id) {
+            return Err(PlcError::new(
+                ErrorKind::InvalidConfig,
+                "expected a unique native subscription refusal",
+            ));
+        }
+        if self.refused.len() >= self.max_items.get() {
+            return Err(PlcError::new(
+                ErrorKind::ResourceLimit,
+                "subscription refusals exceed item budget",
+            ));
+        }
+        self.refused.insert(id, error);
+        Ok(self)
+    }
+
+    /// Reason supplied by a failed producer. Normal completion has no reason.
+    /// Queued events remain available even after the producer has ended.
+    #[must_use]
+    pub fn end_reason(&self) -> Option<ErrorKind> {
+        self.shared.lock().end_reason
     }
 
     /// The events given up so far.
@@ -442,6 +488,8 @@ impl fmt::Debug for Subscription {
         let queue = self.shared.lock();
         f.debug_struct("Subscription")
             .field("mode", &self.mode)
+            .field("max_items", &self.max_items)
+            .field("refused", &self.refused.len())
             .field("interval", &self.interval)
             .field("polling", &polling)
             .field("policy", &queue.policy)
@@ -455,7 +503,7 @@ impl fmt::Debug for Subscription {
 /// The producer end of a [`Subscription`]: what a driver holds to deliver events.
 ///
 /// A driver that implements [`Connection::subscribe`](crate::Connection::subscribe) makes
-/// the pair with [`polling`](Self::polling), returns the [`Subscription`] and keeps the
+/// the pair with [`polling`](Self::polling) or [`native`](Self::native), returns the [`Subscription`] and keeps the
 /// sender in the task that acquires the events. Dropping the sender ends the stream: the
 /// consumer receives every queued event, then `None`. A connection drops the senders of
 /// its subscriptions when it closes or fails.
@@ -492,6 +540,22 @@ impl SubscriptionSender {
         queue: QueuePolicy,
         limits: ResourceLimits,
     ) -> (Self, Subscription) {
+        Self::pair(queue, limits, SubscriptionMode::Polling, Some(interval))
+    }
+
+    /// Make a device-driven subscription with the same bounded queue as a polling
+    /// subscription. Native events have no local polling interval. Creating a pair
+    /// performs no I/O and starts no worker.
+    pub fn native(queue: QueuePolicy, limits: ResourceLimits) -> (Self, Subscription) {
+        Self::pair(queue, limits, SubscriptionMode::Native, None)
+    }
+
+    fn pair(
+        queue: QueuePolicy,
+        limits: ResourceLimits,
+        mode: SubscriptionMode,
+        interval: Option<Duration>,
+    ) -> (Self, Subscription) {
         let shared = Arc::new(Shared {
             queue: Mutex::new(Queue {
                 items: VecDeque::new(),
@@ -499,6 +563,7 @@ impl SubscriptionSender {
                 policy: queue,
                 loss: LossCounters::default(),
                 sender_gone: false,
+                end_reason: None,
                 receiver_gone: false,
                 consumers: WakerSlots::default(),
                 producers: WakerSlots::default(),
@@ -506,11 +571,37 @@ impl SubscriptionSender {
         });
         let subscription = Subscription {
             shared: Arc::clone(&shared),
-            mode: SubscriptionMode::Polling,
-            interval: Some(interval),
+            mode,
+            max_items: limits.max_items_per_request(),
+            refused: BTreeMap::new(),
+            interval,
             poller: Mutex::new(None),
         };
         (Self { shared }, subscription)
+    }
+
+    /// Add native loss deltas. Each counter saturates independently. A server
+    /// overflow counts indications, not an inferred number of lost measurements.
+    pub fn record_native_loss(
+        &self,
+        server_overflow: u64,
+        sequence_gaps: u64,
+        unknown_notifications: u64,
+    ) {
+        let mut queue = self.shared.lock();
+        let loss = &mut queue.loss;
+        loss.server_overflow = loss.server_overflow.saturating_add(server_overflow);
+        loss.sequence_gaps = loss.sequence_gaps.saturating_add(sequence_gaps);
+        loss.unknown_notifications = loss
+            .unknown_notifications
+            .saturating_add(unknown_notifications);
+        drop(queue);
+    }
+
+    /// End the stream with a failure. Consumes the sender so no later event can
+    /// arrive. Its destructor wakes waiting receivers after releasing the lock.
+    pub fn end(self, reason: ErrorKind) {
+        self.shared.lock().end_reason = Some(reason);
     }
 
     /// Queue one event under the subscription's [`QueuePolicy`].
@@ -748,6 +839,121 @@ mod tests {
         )
     }
 
+    #[test]
+    fn native_refused_item_is_reported() {
+        let limits = ResourceLimits::builder()
+            .max_items_per_request(1)
+            .build()
+            .unwrap();
+        let refused = || {
+            ItemError::new(PlcError::new(ErrorKind::AccessDenied, "denied"))
+                .with_status(crate::ProtocolStatus::new("opcua", 0x801F_0000))
+        };
+        let id = TagId::new("refused").unwrap();
+        let (sender, subscription) = SubscriptionSender::native(QueuePolicy::DropOldest, limits);
+        assert_eq!(subscription.mode(), SubscriptionMode::Native);
+        assert_eq!(subscription.interval(), None);
+        let mut subscription = subscription.with_refusal(id.clone(), refused()).unwrap();
+        assert_eq!(
+            subscription
+                .refused()
+                .get(&id)
+                .unwrap()
+                .status()
+                .unwrap()
+                .code(),
+            0x801F_0000
+        );
+        sent(&sender, event("good", 7));
+        drop(sender);
+        assert_eq!(
+            received(&mut subscription),
+            Poll::Ready(Some(entry("good", 7)))
+        );
+        assert_eq!(received(&mut subscription), Poll::Ready(None));
+        assert_eq!(subscription.end_reason(), None);
+        assert_eq!(
+            subscription
+                .with_refusal(id.clone(), refused())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidConfig
+        );
+        let (_sender, subscription) = SubscriptionSender::native(QueuePolicy::DropOldest, limits);
+        assert_eq!(
+            subscription
+                .with_refusal(id.clone(), refused())
+                .unwrap()
+                .with_refusal(TagId::new("another").unwrap(), refused())
+                .unwrap_err()
+                .kind(),
+            ErrorKind::ResourceLimit
+        );
+        let (_poller, polling) = pair(QueuePolicy::DropOldest, 1);
+        assert!(polling.refused().is_empty());
+        assert_eq!(
+            polling.with_refusal(id, refused()).unwrap_err().kind(),
+            ErrorKind::InvalidConfig
+        );
+    }
+
+    #[test]
+    fn native_end_after_disconnect() {
+        let limits = ResourceLimits::builder().build().unwrap();
+        let (sender, mut sub) = SubscriptionSender::native(QueuePolicy::Backpressure, limits);
+        assert_eq!(sub.end_reason(), None);
+        sent(&sender, event("queued", 1));
+        sender.end(ErrorKind::Disconnected);
+        assert_eq!(received(&mut sub), Poll::Ready(Some(entry("queued", 1))));
+        assert_eq!(received(&mut sub), Poll::Ready(None));
+        assert_eq!(sub.end_reason(), Some(ErrorKind::Disconnected));
+
+        let (sender, mut sub) = SubscriptionSender::native(QueuePolicy::Backpressure, limits);
+        let (counter, waker) = counting();
+        let mut wait = sub.recv();
+        assert!(poll(&mut wait, &waker).is_pending());
+        sender.end(ErrorKind::Timeout);
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(poll(&mut wait, &waker), Poll::Ready(Ok(None))));
+        drop(wait);
+        assert_eq!(sub.end_reason(), Some(ErrorKind::Timeout));
+    }
+
+    #[test]
+    fn native_loss_is_counted_never_silent() {
+        let limits = ResourceLimits::builder()
+            .max_queued_events(1)
+            .build()
+            .unwrap();
+        let (sender, mut sub) = SubscriptionSender::native(QueuePolicy::DropOldest, limits);
+        sent(&sender, event("value", 1));
+        sent(&sender, event("value", 2));
+        sender.record_native_loss(1, 3, 5);
+        sender.record_native_loss(1, 1, 0);
+        let loss = sub.loss();
+        assert_eq!(
+            (
+                loss.server_overflow,
+                loss.sequence_gaps,
+                loss.unknown_notifications
+            ),
+            (2, 4, 5)
+        );
+        assert_eq!((loss.dropped, loss.coalesced, loss.skipped), (1, 0, 0));
+        assert_eq!(received(&mut sub), Poll::Ready(Some(entry("value", 2))));
+        sender.record_native_loss(u64::MAX, u64::MAX, u64::MAX);
+        let final_loss = sub.unsubscribe();
+        assert!(sender.is_closed());
+        assert_eq!(
+            (
+                final_loss.server_overflow,
+                final_loss.sequence_gaps,
+                final_loss.unknown_notifications
+            ),
+            (u64::MAX, u64::MAX, u64::MAX)
+        );
+    }
+
     fn value(item: &ReadItem) -> (String, u32) {
         let number = item
             .outcome()
@@ -928,7 +1134,7 @@ mod tests {
             LossCounters {
                 dropped: 3,
                 coalesced: 0,
-                skipped: 0,
+                ..LossCounters::default()
             },
             "every discarded event is counted"
         );
