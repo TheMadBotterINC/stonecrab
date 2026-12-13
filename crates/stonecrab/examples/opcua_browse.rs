@@ -57,7 +57,13 @@ fn options(args: &[String], port: Option<&str>) -> Result<(ConnectionConfig, Bro
 }
 
 /// Keep same-name siblings distinct. A typed browse address needs no tag-string round trip.
-fn readable(result: &BrowseResult, limits: ResourceLimits) -> Result<ReadRequest> {
+fn readable(results: &[BrowseResult], limits: ResourceLimits) -> Result<ReadRequest> {
+    let [result] = results else {
+        return Err(PlcError::new(
+            ErrorKind::MalformedData,
+            "expected one browse result",
+        ));
+    };
     let nodes = result.outcome().as_ref().map_err(|error| {
         tracing::error!(status = ?error.status(), "browse query refused");
         PlcError::new(error.kind(), "cannot browse this root")
@@ -125,13 +131,7 @@ async fn run(args: &[String], port: Option<&str>) -> Result<()> {
     let connection = OpcuaDriver::new().connect(config).await?;
     let result = async {
         let response = connection.browse(request).await?;
-        let [result] = response.items() else {
-            return Err(PlcError::new(
-                ErrorKind::MalformedData,
-                "expected one browse result",
-            ));
-        };
-        let request = readable(result, connection.limits())?;
+        let request = readable(response.items(), connection.limits())?;
         poll(connection.as_ref(), request, samples).await
     }
     .await;
@@ -227,6 +227,8 @@ mod tests {
 
     #[test]
     fn names_are_labels_and_refused_or_unreadable_nodes_are_skipped() {
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
         let node = |id| {
             BrowseNode::new(
                 Arc::new(OpcuaAddress::parse(&format!("ns=2;i={id};UINT")).unwrap()),
@@ -246,7 +248,7 @@ mod tests {
             ]),
         )
         .with_truncated(true);
-        let read = readable(&result, limits).unwrap();
+        let read = readable(&[result], limits).unwrap();
         let tags = read
             .items()
             .iter()
@@ -275,14 +277,27 @@ mod tests {
         );
         let empty = BrowseResult::new(query.clone(), Ok(vec![node(1)]));
         assert_eq!(
-            readable(&empty, limits).unwrap_err().kind(),
+            readable(&[empty], limits).unwrap_err().kind(),
             ErrorKind::NotFound
         );
         let denied = BrowseResult::new(query, Err(refused()));
         assert_eq!(
-            readable(&denied, limits).unwrap_err().kind(),
+            readable(&[denied], limits).unwrap_err().kind(),
             ErrorKind::AccessDenied
         );
+    }
+
+    #[test]
+    fn a_single_root_requires_one_result_before_readback() {
+        let limits = ResourceLimits::builder().build().unwrap();
+        let results =
+            ["one", "two"].map(|name| BrowseResult::new(TagId::new(name).unwrap(), Ok(Vec::new())));
+        for batch in [&[][..], &results[..]] {
+            assert_eq!(
+                readable(batch, limits).unwrap_err().kind(),
+                ErrorKind::MalformedData
+            );
+        }
     }
 
     #[cfg(feature = "sim")]
@@ -290,6 +305,8 @@ mod tests {
     async fn monitor_polls_a_fixed_count_and_reports_failed_items() {
         use stonecrab::sim::{SimDevice, SimDriver, SimTag};
         use stonecrab::{AddressOptions, PlcValue};
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
         let device = SimDevice::new();
         device.set("speed", SimTag::new(PlcValue::U16(9))).unwrap();
         let driver = SimDriver::new().with_device("line", device).unwrap();
