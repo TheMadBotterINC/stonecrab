@@ -26,6 +26,7 @@ use crate::opcua::codec::QualifiedName;
 use crate::opcua::codec::StatusCode;
 use crate::opcua::codec::UaByteString as PascalByteString;
 use crate::opcua::codec::UaString as PascalString;
+use crate::opcua::codec::Variant;
 
 use super::application_description::ApplicationDescription;
 use super::application_type::ApplicationType;
@@ -33,7 +34,11 @@ use super::browse_description::BrowseDescription;
 use super::browse_direction::BrowseDirection;
 use super::browse_result::BrowseResult;
 use super::channel_security_token::ChannelSecurityToken;
+use super::content_filter::ContentFilter;
+use super::content_filter_element::ContentFilterElement;
 use super::endpoint_description::EndpointDescription;
+use super::event_field_list::EventFieldList;
+use super::filter_operator::FilterOperator;
 use super::message_security_mode::MessageSecurityMode;
 use super::monitored_item_create_request::MonitoredItemCreateRequest;
 use super::monitored_item_create_result::MonitoredItemCreateResult;
@@ -49,6 +54,7 @@ use super::response_header::ResponseHeader;
 use super::security_token_request_type::SecurityTokenRequestType;
 use super::signature_data::SignatureData;
 use super::signed_software_certificate::SignedSoftwareCertificate;
+use super::simple_attribute_operand::SimpleAttributeOperand;
 use super::subscription_acknowledgement::SubscriptionAcknowledgement;
 use super::timestamps_to_return::TimestampsToReturn;
 use super::user_token_policy::UserTokenPolicy;
@@ -254,6 +260,25 @@ pub(crate) enum ExtensionObjectDefinition {
         results: Option<Vec<BrowseResult>>,
         diagnostic_infos: Option<Vec<DiagnosticInfo>>,
     },
+    ContentFilterElement {
+        filter_operator: FilterOperator,
+        filter_operands: Option<Vec<ExtensionObject>>,
+    },
+    ContentFilter {
+        elements: Option<Vec<ContentFilterElement>>,
+    },
+    ElementOperand {
+        index: u32,
+    },
+    LiteralOperand {
+        value: Variant,
+    },
+    SimpleAttributeOperand {
+        type_definition_id: NodeId,
+        browse_path: Option<Vec<QualifiedName>>,
+        attribute_id: u32,
+        index_range: PascalString,
+    },
     ReadValueId {
         node_id: NodeId,
         attribute_id: u32,
@@ -285,6 +310,10 @@ pub(crate) enum ExtensionObjectDefinition {
         response_header: ResponseHeader,
         results: Option<Vec<StatusCode>>,
         diagnostic_infos: Option<Vec<DiagnosticInfo>>,
+    },
+    EventFilter {
+        select_clauses: Option<Vec<SimpleAttributeOperand>>,
+        where_clause: ContentFilter,
     },
     MonitoringParameters {
         client_handle: u32,
@@ -344,6 +373,13 @@ pub(crate) enum ExtensionObjectDefinition {
     MonitoredItemNotification {
         client_handle: u32,
         value: DataValue,
+    },
+    EventNotificationList {
+        events: Option<Vec<EventFieldList>>,
+    },
+    EventFieldList {
+        client_handle: u32,
+        event_fields: Option<Vec<Variant>>,
     },
     StatusChangeNotification {
         status: StatusCode,
@@ -1219,34 +1255,19 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.NodeReference (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            585 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.ContentFilterElement (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            588 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.ContentFilter (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            585 => Self::parse_content_filter_element(reader, depth),
+            588 => Self::parse_content_filter(reader, depth),
             591 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.FilterOperand (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            594 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.ElementOperand (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            597 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.LiteralOperand (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            594 => Self::parse_element_operand(reader),
+            597 => Self::parse_literal_operand(reader, depth),
             600 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.AttributeOperand (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            603 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.SimpleAttributeOperand (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            603 => Self::parse_simple_attribute_operand(reader, depth),
             606 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.ContentFilterElementResult (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -1417,10 +1438,7 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.DataChangeFilter (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            727 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.EventFilter (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            727 => Self::parse_event_filter(reader, depth),
             950 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.AggregateConfiguration (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -1511,14 +1529,8 @@ impl ExtensionObjectDefinition {
             }),
             811 => Self::parse_data_change_notification(reader, depth),
             808 => Self::parse_monitored_item_notification(reader, depth),
-            916 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.EventNotificationList (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            919 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.EventFieldList (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            916 => Self::parse_event_notification_list(reader, depth),
+            919 => Self::parse_event_field_list(reader, depth),
             922 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.HistoryEventFieldList (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -2871,6 +2883,169 @@ impl ExtensionObjectDefinition {
         })
     }
 
+    fn parse_content_filter_element(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let filter_operator = FilterOperator::parse(reader)?;
+        let no_of_filter_operands = reader.read_i32(ByteOrder::LittleEndian)?;
+        let filter_operands = {
+            let array_count = i64::from(no_of_filter_operands);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "filterOperands",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "filterOperands",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(ExtensionObject::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_filter_operands)
+            != (if filter_operands.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(filter_operands.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfFilterOperands",
+                value: u64::from(no_of_filter_operands.unsigned_abs()),
+            });
+        }
+        Ok(Self::ContentFilterElement {
+            filter_operator,
+            filter_operands,
+        })
+    }
+
+    fn parse_content_filter(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let no_of_elements = reader.read_i32(ByteOrder::LittleEndian)?;
+        let elements = {
+            let array_count = i64::from(no_of_elements);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "elements",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "elements",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(ContentFilterElement::parse(reader, depth, 585)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_elements)
+            != (if elements.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(elements.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfElements",
+                value: u64::from(no_of_elements.unsigned_abs()),
+            });
+        }
+        Ok(Self::ContentFilter { elements })
+    }
+
+    fn parse_element_operand(reader: &mut BoundedReader<'_>) -> Result<Self, ParseError> {
+        let index = reader.read_u32(ByteOrder::LittleEndian)?;
+        Ok(Self::ElementOperand { index })
+    }
+
+    fn parse_literal_operand(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let value = Variant::parse(reader, depth)?;
+        Ok(Self::LiteralOperand { value })
+    }
+
+    fn parse_simple_attribute_operand(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let type_definition_id = NodeId::parse(reader, depth)?;
+        let no_of_browse_path = reader.read_i32(ByteOrder::LittleEndian)?;
+        let browse_path = {
+            let array_count = i64::from(no_of_browse_path);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "browsePath",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "browsePath",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(QualifiedName::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        let attribute_id = reader.read_u32(ByteOrder::LittleEndian)?;
+        let index_range = PascalString::parse(reader, depth)?;
+        if i64::from(no_of_browse_path)
+            != (if browse_path.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(browse_path.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfBrowsePath",
+                value: u64::from(no_of_browse_path.unsigned_abs()),
+            });
+        }
+        Ok(Self::SimpleAttributeOperand {
+            type_definition_id,
+            browse_path,
+            attribute_id,
+            index_range,
+        })
+    }
+
     fn parse_read_value_id(
         reader: &mut BoundedReader<'_>,
         depth: Depth,
@@ -3181,6 +3356,56 @@ impl ExtensionObjectDefinition {
             response_header,
             results,
             diagnostic_infos,
+        })
+    }
+
+    fn parse_event_filter(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let no_of_select_clauses = reader.read_i32(ByteOrder::LittleEndian)?;
+        let select_clauses = {
+            let array_count = i64::from(no_of_select_clauses);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "selectClauses",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "selectClauses",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(SimpleAttributeOperand::parse(reader, depth, 603)?);
+                }
+                Some(array_items)
+            }
+        };
+        let where_clause = ContentFilter::parse(reader, depth, 588)?;
+        if i64::from(no_of_select_clauses)
+            != (if select_clauses.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(select_clauses.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfSelectClauses",
+                value: u64::from(no_of_select_clauses.unsigned_abs()),
+            });
+        }
+        Ok(Self::EventFilter {
+            select_clauses,
+            where_clause,
         })
     }
 
@@ -3569,6 +3794,102 @@ impl ExtensionObjectDefinition {
         Ok(Self::MonitoredItemNotification {
             client_handle,
             value,
+        })
+    }
+
+    fn parse_event_notification_list(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let no_of_events = reader.read_i32(ByteOrder::LittleEndian)?;
+        let events = {
+            let array_count = i64::from(no_of_events);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "events",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "events",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(EventFieldList::parse(reader, depth, 919)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_events)
+            != (if events.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(events.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfEvents",
+                value: u64::from(no_of_events.unsigned_abs()),
+            });
+        }
+        Ok(Self::EventNotificationList { events })
+    }
+
+    fn parse_event_field_list(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let client_handle = reader.read_u32(ByteOrder::LittleEndian)?;
+        let no_of_event_fields = reader.read_i32(ByteOrder::LittleEndian)?;
+        let event_fields = {
+            let array_count = i64::from(no_of_event_fields);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "eventFields",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "eventFields",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(Variant::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_event_fields)
+            != (if event_fields.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(event_fields.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfEventFields",
+                value: u64::from(no_of_event_fields.unsigned_abs()),
+            });
+        }
+        Ok(Self::EventFieldList {
+            client_handle,
+            event_fields,
         })
     }
 
@@ -3989,12 +4310,22 @@ impl ExtensionObjectDefinition {
             Self::BrowseResponse { .. } => self.serialize_browse_response(writer, depth),
             Self::BrowseNextRequest { .. } => self.serialize_browse_next_request(writer, depth),
             Self::BrowseNextResponse { .. } => self.serialize_browse_next_response(writer, depth),
+            Self::ContentFilterElement { .. } => {
+                self.serialize_content_filter_element(writer, depth)
+            }
+            Self::ContentFilter { .. } => self.serialize_content_filter(writer, depth),
+            Self::ElementOperand { .. } => self.serialize_element_operand(writer),
+            Self::LiteralOperand { .. } => self.serialize_literal_operand(writer, depth),
+            Self::SimpleAttributeOperand { .. } => {
+                self.serialize_simple_attribute_operand(writer, depth)
+            }
             Self::ReadValueId { .. } => self.serialize_read_value_id(writer, depth),
             Self::ReadRequest { .. } => self.serialize_read_request(writer, depth),
             Self::ReadResponse { .. } => self.serialize_read_response(writer, depth),
             Self::WriteValue { .. } => self.serialize_write_value(writer, depth),
             Self::WriteRequest { .. } => self.serialize_write_request(writer, depth),
             Self::WriteResponse { .. } => self.serialize_write_response(writer, depth),
+            Self::EventFilter { .. } => self.serialize_event_filter(writer, depth),
             Self::MonitoringParameters { .. } => {
                 self.serialize_monitoring_parameters(writer, depth)
             }
@@ -4023,6 +4354,10 @@ impl ExtensionObjectDefinition {
             Self::MonitoredItemNotification { .. } => {
                 self.serialize_monitored_item_notification(writer, depth)
             }
+            Self::EventNotificationList { .. } => {
+                self.serialize_event_notification_list(writer, depth)
+            }
+            Self::EventFieldList { .. } => self.serialize_event_field_list(writer, depth),
             Self::StatusChangeNotification { .. } => {
                 self.serialize_status_change_notification(writer, depth)
             }
@@ -4996,6 +5331,124 @@ impl ExtensionObjectDefinition {
         Ok(())
     }
 
+    fn serialize_content_filter_element(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::ContentFilterElement {
+            filter_operator,
+            filter_operands,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.ContentFilterElement",
+                value: 0,
+            });
+        };
+        filter_operator.serialize(writer)?;
+        let no_of_filter_operands = i32::try_from(if filter_operands.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(filter_operands.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_filter_operands, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = filter_operands {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_content_filter(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::ContentFilter { elements } = self else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.ContentFilter",
+                value: 0,
+            });
+        };
+        let no_of_elements = i32::try_from(if elements.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(elements.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_elements, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = elements {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_element_operand(&self, writer: &mut BoundedWriter) -> Result<(), ParseError> {
+        let Self::ElementOperand { index } = self else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.ElementOperand",
+                value: 0,
+            });
+        };
+        writer.write_u32(*index, ByteOrder::LittleEndian)
+    }
+
+    fn serialize_literal_operand(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::LiteralOperand { value } = self else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.LiteralOperand",
+                value: 0,
+            });
+        };
+        value.serialize(writer, depth)
+    }
+
+    fn serialize_simple_attribute_operand(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::SimpleAttributeOperand {
+            type_definition_id,
+            browse_path,
+            attribute_id,
+            index_range,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.SimpleAttributeOperand",
+                value: 0,
+            });
+        };
+        type_definition_id.serialize(writer, depth)?;
+        let no_of_browse_path = i32::try_from(if browse_path.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(browse_path.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_browse_path, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = browse_path {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        writer.write_u32(*attribute_id, ByteOrder::LittleEndian)?;
+        index_range.serialize(writer, depth)
+    }
+
     fn serialize_read_value_id(
         &self,
         writer: &mut BoundedWriter,
@@ -5200,6 +5653,37 @@ impl ExtensionObjectDefinition {
             }
         }
         Ok(())
+    }
+
+    fn serialize_event_filter(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::EventFilter {
+            select_clauses,
+            where_clause,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.EventFilter",
+                value: 0,
+            });
+        };
+        let no_of_select_clauses = i32::try_from(if select_clauses.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(select_clauses.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_select_clauses, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = select_clauses {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        where_clause.serialize(writer, depth)
     }
 
     fn serialize_monitoring_parameters(
@@ -5504,6 +5988,65 @@ impl ExtensionObjectDefinition {
         };
         writer.write_u32(*client_handle, ByteOrder::LittleEndian)?;
         value.serialize(writer, depth)
+    }
+
+    fn serialize_event_notification_list(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::EventNotificationList { events } = self else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.EventNotificationList",
+                value: 0,
+            });
+        };
+        let no_of_events = i32::try_from(if events.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(events.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_events, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = events {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_event_field_list(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::EventFieldList {
+            client_handle,
+            event_fields,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.EventFieldList",
+                value: 0,
+            });
+        };
+        writer.write_u32(*client_handle, ByteOrder::LittleEndian)?;
+        let no_of_event_fields = i32::try_from(if event_fields.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(event_fields.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_event_fields, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = event_fields {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
     }
 
     fn serialize_status_change_notification(

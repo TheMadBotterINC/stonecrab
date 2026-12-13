@@ -662,8 +662,143 @@ fn assert_upstream_data_change(value: &ExtensionObject, source: i64, server: i64
     assert!(diagnostics.is_empty(), "an empty array differs from null");
 }
 
+fn assert_upstream_event_filter(filter: &ExtensionObject) {
+    use crate::opcua::codec::{Scalar, UaString, Variant};
+    use crate::opcua::generated::filter_operator::FilterOperator;
+
+    assert_eq!(
+        filter.type_id,
+        ExpandedNodeId::local(NodeId::numeric(0, 727))
+    );
+    let ExtensionBody::Known(body) = &filter.body else {
+        panic!("expected a decoded EventFilter");
+    };
+    let Service::EventFilter {
+        select_clauses: Some(select),
+        where_clause,
+    } = body.as_ref()
+    else {
+        panic!("expected select clauses and a where clause");
+    };
+    let paths = [
+        "ActiveState.Id",
+        "AckedState.Id",
+        "ConfirmedState.Id",
+        "EventId",
+        "SourceName",
+        "Severity",
+        "SourceNode",
+        "Message",
+        "Time",
+        "EventType",
+        "",
+    ];
+    assert_eq!(select.len(), paths.len());
+    for (clause, path) in select.iter().zip(paths) {
+        let (type_id, attribute) = if path.is_empty() {
+            (2782, 1)
+        } else {
+            (2041, 13)
+        };
+        assert_eq!(clause.type_definition_id, NodeId::numeric(0, type_id));
+        assert_eq!(clause.attribute_id, attribute);
+        assert_eq!(clause.index_range, UaString::null());
+        let actual = clause
+            .browse_path
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|name| {
+                assert_eq!(name.namespace_index, 0);
+                name.name.text().unwrap().unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, path.split_terminator('.').collect::<Vec<_>>());
+    }
+
+    let Some([not, of_type]) = where_clause.elements.as_deref() else {
+        panic!("expected two filter operators");
+    };
+    assert_eq!(not.filter_operator, FilterOperator::FilterOperatorNot);
+    assert_eq!(
+        of_type.filter_operator,
+        FilterOperator::FilterOperatorOfType
+    );
+    let operand = |id, body| ExtensionObject {
+        type_id: ExpandedNodeId::local(NodeId::numeric(0, id)),
+        body: ExtensionBody::Known(Box::new(body)),
+    };
+    assert_eq!(
+        not.filter_operands,
+        Some(vec![operand(594, Service::ElementOperand { index: 1 })])
+    );
+    assert_eq!(
+        of_type.filter_operands,
+        Some(vec![operand(
+            597,
+            Service::LiteralOperand {
+                value: Variant::scalar(Scalar::NodeId(NodeId::numeric(0, 2133))),
+            }
+        )])
+    );
+}
+
+fn assert_upstream_events(value: &ExtensionObject) {
+    use crate::opcua::codec::{LocalizedText, Scalar, UaString, Variant};
+
+    assert_eq!(
+        value.type_id,
+        ExpandedNodeId::local(NodeId::numeric(0, 916))
+    );
+    let ExtensionBody::Known(body) = &value.body else {
+        panic!("expected a decoded EventNotificationList");
+    };
+    let Service::EventNotificationList {
+        events: Some(events),
+    } = body.as_ref()
+    else {
+        panic!("expected event fields");
+    };
+    let expected = [
+        ("Server", 1, "Refresh Start", 2787),
+        ("MyLevel", 500, "Level exceeded", 9482),
+        ("Server", 1, "Refresh End", 2788),
+    ];
+    assert_eq!(events.len(), expected.len());
+    for (event, (source, severity, message, event_type)) in events.iter().zip(expected) {
+        assert_eq!(event.client_handle, 5);
+        let Some([active, _, _, _, name, level, _, text, _, kind, _]) =
+            event.event_fields.as_deref()
+        else {
+            panic!("expected eleven ordered event fields");
+        };
+        let state = if event_type == 9482 {
+            Variant::scalar(Scalar::Boolean(false))
+        } else {
+            Variant::default()
+        };
+        assert_eq!(active, &state);
+        assert_eq!(
+            name,
+            &Variant::scalar(Scalar::String(UaString::new(source)))
+        );
+        assert_eq!(level, &Variant::scalar(Scalar::UInt16(severity)));
+        assert_eq!(
+            text,
+            &Variant::scalar(Scalar::LocalizedText(LocalizedText {
+                locale: Some(UaString::new("")),
+                text: Some(UaString::new(message)),
+            }))
+        );
+        assert_eq!(
+            kind,
+            &Variant::scalar(Scalar::NodeId(NodeId::numeric(0, event_type)))
+        );
+    }
+}
+
 #[test]
-fn opcua_upstream_publish_decodes_data_changes_and_keeps_event_bodies_opaque() {
+fn opcua_upstream_publish_decodes_data_changes_event_filters_and_event_fields() {
     let loaded = load_dir(&directory()).unwrap();
     let decode = |name: &str, id| {
         let vector = loaded
@@ -689,11 +824,7 @@ fn opcua_upstream_publish_decodes_data_changes_and_keeps_event_bodies_opaque() {
         (client_handle, queue_size, discard_oldest),
         (5, u32::MAX, false)
     );
-    assert_eq!(
-        filter.type_id,
-        ExpandedNodeId::local(NodeId::numeric(0, 727))
-    );
-    assert!(matches!(filter.body, ExtensionBody::Raw(_)));
+    assert_upstream_event_filter(&filter);
     for (name, subscription) in [
         ("raw/opc-ua-publish-response-payload-data-change", 1),
         ("raw/opc-ua-publish-response-payload-event-notification", 3),
@@ -716,11 +847,7 @@ fn opcua_upstream_publish_decodes_data_changes_and_keeps_event_bodies_opaque() {
         if subscription == 1 {
             assert_upstream_data_change(value, 133_679_742_779_510_000, 133_679_742_810_950_000);
         } else {
-            assert_eq!(
-                value.type_id,
-                ExpandedNodeId::local(NodeId::numeric(0, 916))
-            );
-            assert!(matches!(value.body, ExtensionBody::Raw(_)));
+            assert_upstream_events(value);
         }
     }
 }
