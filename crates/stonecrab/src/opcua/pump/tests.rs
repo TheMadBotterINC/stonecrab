@@ -659,3 +659,237 @@ fn opcua_cyclic_tags_re_report_the_last_value_every_interval() {
     assert_eq!(rig.calls.load(Ordering::Relaxed), 4);
     assert_eq!(stream.loss(), crate::LossCounters::default());
 }
+
+#[test]
+fn opcua_cyclic_tag_with_no_value_yet_is_not_reported() {
+    use crate::testkit::poll_once;
+    let rig = cyclic_peer(|_| Reaction::Silence);
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    let mut recv = stream.recv();
+    for _ in 0..4 {
+        assert!(poll_once(&mut recv).is_pending());
+        rig.clock.advance(period);
+    }
+    assert!(poll_once(&mut recv).is_pending());
+    drop(recv);
+    assert_eq!(stream.loss(), crate::LossCounters::default());
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+// covers: OPCUA-SUB-CYCLIC-EMIT
+fn opcua_cyclic_emission_survives_a_failing_consumer() {
+    use crate::testkit::poll_once;
+    let rig = cyclic_peer(|handle| {
+        if handle == 6 {
+            publish(handle)
+        } else {
+            Reaction::Silence
+        }
+    });
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    let start = rig.clock.now();
+    let mut recv = stream.recv();
+    assert!(poll_once(&mut recv).is_pending());
+    let waiting = rig.clock.sleeper_count();
+    drop(recv);
+    assert_eq!(rig.clock.sleeper_count().checked_add(1), Some(waiting));
+    let event = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+    assert_eq!(event.sampled_at(), start);
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(event);
+        panic!("downstream processing failed");
+    }));
+    assert!(failed.is_err());
+    assert_eq!(rig.clock.now().duration_since(start), period);
+    rig.clock.advance(Duration::from_millis(82));
+    let before = rig.clock.now();
+    let next = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+    assert_eq!(next.sampled_at(), start);
+    assert_eq!(rig.clock.now(), before);
+    assert_eq!(stream.loss().skipped, 2);
+    let after = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+    assert_eq!(
+        rig.clock.now().duration_since(start),
+        Duration::from_millis(125)
+    );
+    assert_eq!(after.outcome().as_ref().unwrap(), &PlcValue::U32(42));
+    assert_eq!(stream.end_reason(), None);
+}
+
+#[test]
+fn opcua_cyclic_concurrent_removal_stops_reports_before_sender_finishes() {
+    use crate::testkit::poll_once;
+    let rig = cyclic_peer(|_| panic!("no Publish after removal"));
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    // Hub::remove takes the route out under the registry lock, then finishes
+    // the sender outside it. Poll at the point between those two actions.
+    let route = rig.session.pump.lock().routes.remove(&9).unwrap();
+    rig.clock.advance(period);
+    let mut recv = stream.recv();
+    assert!(poll_once(&mut recv).is_pending());
+    route.sender.finish(Some(ErrorKind::Disconnected));
+    assert!(block_on_with(&rig.clock, recv).unwrap().is_none());
+    assert_eq!(stream.end_reason(), Some(ErrorKind::Disconnected));
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 2);
+}
+
+fn reordered_changes(handle: u32) -> Reaction {
+    use crate::opcua::codec::{Scalar, StatusCode, Variant};
+    if handle != 6 {
+        return Reaction::Silence;
+    }
+    let Reaction::Reply(body) = publish(handle) else {
+        panic!("expected Publish")
+    };
+    let mut reply = service::decode_service(&body).unwrap();
+    let Service::PublishResponse {
+        notification_message,
+        ..
+    } = &mut reply
+    else {
+        panic!("expected Publish")
+    };
+    let notification = notification_message
+        .notification_data
+        .as_mut()
+        .unwrap()
+        .first_mut()
+        .unwrap();
+    let ExtensionBody::Known(body) = &mut notification.body else {
+        panic!("expected data change")
+    };
+    let Service::DataChangeNotification {
+        monitored_items: Some(items),
+        ..
+    } = body.as_mut()
+    else {
+        panic!("expected changes");
+    };
+    let mut newer = items.first().unwrap().clone();
+    newer.value.value = Some(Variant::scalar(Scalar::UInt32(99)));
+    newer.value.status = Some(StatusCode(0x0480));
+    items.push(newer.clone());
+    newer.client_handle = 1;
+    newer.value.value = Some(Variant::scalar(Scalar::UInt32(7)));
+    newer.value.status = None;
+    items.push(newer);
+    Reaction::Reply(service::encode_service(829, &reply, 4096).unwrap().to_vec())
+}
+
+#[test]
+fn opcua_cyclic_tags_with_the_same_interval_share_a_tick_in_request_order() {
+    let mut rig = cyclic_peer(reordered_changes);
+    rig.config = ConnectionConfig::builder("opcua", rig.config.endpoint().clone())
+        .driver_options(Arc::clone(rig.config.driver_options().unwrap()))
+        .limits(
+            ResourceLimits::builder()
+                .max_queued_events(1)
+                .build()
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    let start = rig.clock.now();
+    for tick in 1..=3 {
+        for (tag, value, status) in [("first", 7, 0), ("second", 99, 0x0480)] {
+            let item = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+            assert_eq!(
+                rig.clock.now().duration_since(start),
+                period.saturating_mul(tick)
+            );
+            assert_eq!(item.sampled_at(), start);
+            assert_eq!(item.tag().as_str(), tag);
+            assert_eq!(item.outcome().as_ref().unwrap(), &PlcValue::U32(value));
+            assert_eq!(item.status().unwrap().code(), status);
+        }
+    }
+    assert_eq!(stream.loss().server_overflow, 1);
+    assert_eq!(stream.loss().dropped, 0);
+    assert_eq!(stream.loss().skipped, 0);
+}
+
+#[test]
+fn opcua_cyclic_early_timer_failure_is_local_to_the_stream() {
+    struct Early(FakeClock);
+    impl Clock for Early {
+        fn now(&self) -> Instant {
+            self.0.now()
+        }
+        fn wall_now(&self) -> std::time::SystemTime {
+            self.0.wall_now()
+        }
+        fn sleep_until(&self, _: Instant) -> crate::OpFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let mut rig = cyclic_peer(|_| Reaction::Silence);
+    Arc::get_mut(&mut rig.session).unwrap().clock = Arc::new(Early(rig.clock.clone()));
+    let mut stream = rig
+        .start(cyclic_request(
+            Duration::from_millis(25),
+            QueuePolicy::Backpressure,
+        ))
+        .unwrap();
+    assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+    assert_eq!(stream.end_reason(), Some(ErrorKind::InvalidConfig));
+    assert!(!rig.session.lane.is_failed());
+    assert!(rig.session.pump.lock().deleting.contains(&9));
+}
+
+#[test]
+fn opcua_cyclic_tick_waits_for_an_in_flight_delivery_to_return_the_stream() {
+    use crate::testkit::poll_once;
+    let rig = cyclic_peer(|handle| {
+        if handle == 6 {
+            publish(handle)
+        } else {
+            Reaction::Silence
+        }
+    });
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    let mut recv = stream.recv();
+    assert!(poll_once(&mut recv).is_pending());
+    let hub = &rig.session.pump;
+    let mut cached = hub
+        .lock()
+        .routes
+        .get_mut(&9)
+        .unwrap()
+        .stream
+        .take()
+        .unwrap();
+    rig.clock.advance(period);
+    assert!(poll_once(&mut recv).is_pending());
+    let latest = std::mem::replace(&mut cached.reporting, Reporting::Changes);
+    hub.lock().routes.get_mut(&9).unwrap().stream = Some(cached);
+    assert!(poll_once(&mut recv).is_pending());
+    hub.lock()
+        .routes
+        .get_mut(&9)
+        .unwrap()
+        .stream
+        .as_mut()
+        .unwrap()
+        .reporting = latest;
+    hub.signal.notify();
+    let event = block_on_with(&rig.clock, recv).unwrap().unwrap();
+    assert_eq!(event.tag().as_str(), "second");
+    assert_eq!(stream.loss().skipped, 0);
+}

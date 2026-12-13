@@ -326,6 +326,7 @@ mod tests {
         let before = sent();
         for request in [
             event_request(&*connection, "ns=2;i=100", &[]),
+            event_request(&*connection, "ns=2;s=source[1..2]|Severity=1", &[]),
             event_request(
                 &*connection,
                 "ns=2;i=100|Severity=1,SourceName=1",
