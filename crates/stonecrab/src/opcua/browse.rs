@@ -92,6 +92,29 @@ impl<'a> Points<'a> {
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<Page> {
+        self.page_for(
+            BrowseDescription {
+                node_id: node.clone(),
+                browse_direction: BrowseDirection::BrowseDirectionForward,
+                reference_type_id: NodeId::numeric(0, 33),
+                include_subtypes: true,
+                node_class_mask: 0,
+                result_mask: 0x3f,
+            },
+            max,
+            deadline,
+            cancel,
+        )
+        .await
+    }
+
+    async fn page_for(
+        &mut self,
+        description: BrowseDescription,
+        max: u32,
+        deadline: Deadline,
+        cancel: &CancellationToken,
+    ) -> Result<Page> {
         self.session.lane.check(deadline, cancel)?;
         let next = self.known.first().cloned();
         self.transmitted.store(false, Ordering::Release);
@@ -125,14 +148,7 @@ impl<'a> Points<'a> {
                             view_version: 0,
                         },
                         requested_max_references_per_node: max,
-                        nodes_to_browse: Some(vec![BrowseDescription {
-                            node_id: node.clone(),
-                            browse_direction: BrowseDirection::BrowseDirectionForward,
-                            reference_type_id: NodeId::numeric(0, 33),
-                            include_subtypes: true,
-                            node_class_mask: 0,
-                            result_mask: 0x3f,
-                        }]),
+                        nodes_to_browse: Some(vec![description]),
                     },
                     deadline,
                     cancel,
@@ -257,6 +273,38 @@ pub(super) async fn release_pending(
         }
         result => result,
     }
+}
+
+/// Follow one unambiguous local reference for a type description. Never
+/// guess between multiple encodings or dictionaries. A continuation also
+/// makes the answer ambiguous, so release it through the normal owner.
+pub(super) async fn related(
+    session: &Session,
+    description: BrowseDescription,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Option<NodeId>> {
+    let mut points = Points::new(session);
+    let relation = description.reference_type_id.clone();
+    let forward = description.browse_direction == BrowseDirection::BrowseDirectionForward;
+    let page = points.page_for(description, 2, deadline, cancel).await?;
+    if !points.known.is_empty() {
+        points.release(deadline, cancel).await?;
+        return Ok(None);
+    }
+    let Some([reference]) = page.references.as_deref() else {
+        return Ok(None);
+    };
+    if page.status_code.0 & 0xc000_0000 != 0
+        || reference.reference_type_id != relation
+        || reference.is_forward != forward
+        || reference.node_id.namespace_uri.is_some()
+        || reference.node_id.server_index.is_some()
+        || reference.node_id.node_id == NodeId::numeric(0, 0)
+    {
+        return Ok(None);
+    }
+    Ok(Some(reference.node_id.node_id.clone()))
 }
 
 struct Work {

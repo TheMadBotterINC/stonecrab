@@ -192,6 +192,179 @@ impl Rig {
     fn services(&self) -> Vec<Service> {
         self.sent.lock().unwrap().clone()
     }
+
+    fn related(&self, description: BrowseDescription) -> Result<Option<NodeId>> {
+        block_on_with(
+            &self.clock,
+            related(
+                &self.connection.current(),
+                description,
+                Deadline::after(self.clock.now(), Duration::from_secs(1))?,
+                &CancellationToken::new(),
+            ),
+        )
+    }
+}
+
+fn relation(id: u32, direction: BrowseDirection) -> BrowseDescription {
+    BrowseDescription {
+        node_id: NodeId::numeric(1, 100),
+        browse_direction: direction,
+        reference_type_id: NodeId::numeric(0, id),
+        include_subtypes: false,
+        node_class_mask: 2,
+        result_mask: 3,
+    }
+}
+
+fn description_reference() -> ReferenceDescription {
+    ReferenceDescription {
+        reference_type_id: NodeId::numeric(0, 39),
+        node_class: NodeClass::NodeClassVariable,
+        ..child(101)
+    }
+}
+
+#[test]
+fn opcua_browse_related_follows_one_exact_local_reference_in_either_direction() {
+    for (id, direction, forward) in [
+        (39, BrowseDirection::BrowseDirectionForward, true),
+        (47, BrowseDirection::BrowseDirectionInverse, false),
+    ] {
+        let rig = Rig::new("", move |service, handle| {
+            let Service::BrowseRequest {
+                requested_max_references_per_node,
+                nodes_to_browse,
+                ..
+            } = service
+            else {
+                panic!("expected one browse request")
+            };
+            assert_eq!(requested_max_references_per_node, 2);
+            assert_eq!(nodes_to_browse, Some(vec![relation(id, direction)]));
+            let target = ReferenceDescription {
+                reference_type_id: NodeId::numeric(0, id),
+                is_forward: forward,
+                ..description_reference()
+            };
+            page(handle, false, vec![result(b"", vec![target])])
+        });
+        assert_eq!(
+            rig.related(relation(id, direction)).unwrap(),
+            Some(NodeId::numeric(1, 101))
+        );
+    }
+}
+
+#[test]
+fn opcua_browse_related_refuses_missing_ambiguous_or_untrusted_targets() {
+    let target = description_reference();
+    let mut other = target.clone();
+    other.node_id = ExpandedNodeId::local(NodeId::numeric(1, 102));
+    let mut by_uri = target.clone();
+    by_uri.node_id.namespace_uri = Some(UaString::new("urn:other"));
+    let mut remote = target.clone();
+    remote.node_id.server_index = Some(1);
+    let mut null = target.clone();
+    null.node_id = ExpandedNodeId::local(NodeId::numeric(0, 0));
+    let valid = result(b"", vec![target.clone()]);
+    for reply in [
+        Page {
+            references: None,
+            ..valid.clone()
+        },
+        result(b"", vec![]),
+        result(b"", vec![target.clone(), other]),
+        Page {
+            status_code: StatusCode(0x8034_0000),
+            ..valid.clone()
+        },
+        Page {
+            status_code: StatusCode(0x4000_0000),
+            ..valid
+        },
+        result(
+            b"",
+            vec![ReferenceDescription {
+                reference_type_id: NodeId::numeric(0, 47),
+                ..target.clone()
+            }],
+        ),
+        result(
+            b"",
+            vec![ReferenceDescription {
+                is_forward: false,
+                ..target
+            }],
+        ),
+        result(b"", vec![by_uri]),
+        result(b"", vec![remote]),
+        result(b"", vec![null]),
+    ] {
+        let rig = Rig::new("", move |_, handle| {
+            page(handle, false, vec![reply.clone()])
+        });
+        assert_eq!(
+            rig.related(relation(39, BrowseDirection::BrowseDirectionForward))
+                .unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
+fn opcua_browse_related_releases_a_continuation_instead_of_accepting_the_first_target() {
+    for refused in [false, true] {
+        let rig = Rig::new("", move |service, handle| match service {
+            Service::BrowseRequest { .. } => page(
+                handle,
+                false,
+                vec![result(b"more", vec![description_reference()])],
+            ),
+            Service::BrowseNextRequest {
+                release_continuation_points,
+                continuation_points,
+                ..
+            } => {
+                assert!(release_continuation_points);
+                assert_eq!(
+                    continuation_points,
+                    Some(vec![UaByteString::new(b"more".to_vec())])
+                );
+                if refused {
+                    Reaction::Reply(service_fault(handle, 0x8001_0000))
+                } else {
+                    page(handle, true, vec![])
+                }
+            }
+            _ => unreachable!(),
+        });
+        let outcome = rig.related(relation(39, BrowseDirection::BrowseDirectionForward));
+        if refused {
+            assert_eq!(outcome.unwrap_err().kind(), ErrorKind::DeviceException);
+        } else {
+            assert_eq!(outcome.unwrap(), None);
+        }
+        assert_eq!(
+            rig.services()
+                .iter()
+                .filter(|s| matches!(s, Service::BrowseNextRequest { .. }))
+                .count(),
+            1
+        );
+        let session = rig.connection.current();
+        let pending = session.continuations.pending.lock().unwrap();
+        assert_eq!(pending.len(), usize::from(refused));
+    }
+}
+
+#[test]
+fn opcua_browse_related_propagates_a_malformed_browse_page() {
+    let rig = Rig::new("", |_, handle| page(handle, false, vec![]));
+    let error = rig
+        .related(relation(39, BrowseDirection::BrowseDirectionForward))
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MalformedData);
 }
 
 #[test]
