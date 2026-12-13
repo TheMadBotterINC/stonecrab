@@ -1,0 +1,118 @@
+# First-party simulator, profiles and test recipes, Apache-2.0.
+# No third-party source or production data is bundled. The disposable test
+# image installs pymodbus 3.8.6 (BSD-3-Clause), asyncua 1.1.8 (LGPL-3.0-or-later)
+# and coverage.py 7.10.7 (Apache-2.0). None is linked into the Rust crate.
+
+[[file]]
+path = "plant.py"
+origin = "Original deterministic production-line model"
+license = "Apache-2.0"
+note = "Synthetic unsigned 16-bit measurements, status bits and counters."
+
+[[file]]
+path = "server.py"
+origin = "plant.py and the public pymodbus 3.8.6 and asyncua 1.1.8 APIs"
+license = "Apache-2.0"
+note = "Modbus TCP, RTU over TCP and anonymous OPC UA simulation."
+
+[[file]]
+path = "test_plant.py"
+origin = "plant.py"
+license = "Apache-2.0"
+note = "First-party deterministic model checks."
+
+[[file]]
+path = "test_server.py"
+origin = "server.py"
+license = "Apache-2.0"
+note = "Local protocol clients, timing and failure paths."
+
+[[file]]
+path = "requirements.txt"
+origin = "Pinned dependencies of the test-only Python server and coverage suite"
+license = "Apache-2.0"
+note = "Matches the Modbus version used by interop/pymodbus."
+
+[[file]]
+path = "Dockerfile"
+origin = "First-party build recipe using the Python 3.12 image digest from interop/pymodbus/Dockerfile"
+license = "Apache-2.0"
+note = "Builds the standard UA namespace cache inside the image."
+
+[[file]]
+path = ".dockerignore"
+origin = "Dockerfile"
+license = "Apache-2.0"
+note = "Limits the build context to the peers and tests."
+
+[[file]]
+path = "compose.yaml"
+origin = "First-party loopback test setup"
+license = "Apache-2.0"
+note = "Unprivileged service with loopback-only published ports."
+
+[[file]]
+path = "test.sh"
+origin = "First-party Python test runner"
+license = "Apache-2.0"
+note = "Enforces line and branch coverage for plant.py and server.py."
+
+[[file]]
+path = "check.sh"
+origin = "First-party Docker Compose and Rust example orchestration"
+license = "Apache-2.0"
+note = "Healthy, bad sensor status and optional connection outage checks."
+
+[[file]]
+path = "README.md"
+origin = "The virtual factory implementation and local verification"
+license = "Apache-2.0"
+note = "First-party usage and verification record."
+
+[[file]]
+path = "profiles/boiler.toml"
+origin = "plant.py and server.py"
+license = "Apache-2.0"
+note = "Synthetic boiler profile for the virtual factory."
+
+[[file]]
+path = "profiles/cnc.toml"
+origin = "plant.py and server.py"
+license = "Apache-2.0"
+note = "Synthetic cnc profile for the virtual factory."
+
+[[file]]
+path = "profiles/conveyor.toml"
+origin = "plant.py and server.py"
+license = "Apache-2.0"
+note = "Synthetic conveyor profile for the virtual factory."
+
+[[file]]
+path = "profiles/environment.toml"
+origin = "plant.py and server.py"
+license = "Apache-2.0"
+note = "Synthetic environment profile for the virtual factory."
+
+[[file]]
+path = "profiles/meter.toml"
+origin = "plant.py and server.py"
+license = "Apache-2.0"
+note = "Synthetic meter profile for the virtual factory."
+
+[[file]]
+path = "profiles/motor.toml"
+origin = "plant.py and server.py"
+license = "Apache-2.0"
+note = "Synthetic motor profile for the virtual factory."
+
+[[file]]
+path = "profiles/fixtures/motor.toml"
+origin = "profiles/motor.toml"
+license = "Apache-2.0"
+note = "Synthetic sample with a sensor fault."
+
+[[file]]
+path = "profiles/fixtures/solo.toml"
+origin = "Repository profile profiles/documented/modbus-rtu/solo_slm1_c.toml"
+license = "Apache-2.0"
+note = "Synthetic raw values for offline replay, no physical device."
