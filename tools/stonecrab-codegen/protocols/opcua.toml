@@ -1,4 +1,4 @@
-# S112 / ADR-0050: the pinned connection, read, write and browse service closure.
+# S115 / ADR-0034: the pinned connection, read, write, browse and data-change service closure.
 protocol = "opcua"
 output = "crates/stonecrab/src/opcua"
 support_module = "crate::codec"
@@ -7,7 +7,7 @@ depth = "crate::opcua::codec::Depth"
 types = [
   "ExtensionObjectDefinition", "ApplicationType", "MessageSecurityMode",
   "SecurityTokenRequestType", "TimestampsToReturn", "UserTokenType",
-  "OpcuaStatusCode", "AttributeId", "BrowseDirection", "NodeClass",
+  "OpcuaStatusCode", "AttributeId", "BrowseDirection", "NodeClass", "MonitoringMode",
 ]
 
 [cases]
@@ -22,6 +22,11 @@ ExtensionObjectDefinition = [
   "WriteValue", "WriteRequest", "WriteResponse",
   "ViewDescription", "BrowseDescription", "ReferenceDescription", "BrowseResult",
   "BrowseRequest", "BrowseResponse", "BrowseNextRequest", "BrowseNextResponse",
+  "MonitoringParameters", "MonitoredItemCreateRequest", "MonitoredItemCreateResult",
+  "CreateMonitoredItemsRequest", "CreateMonitoredItemsResponse",
+  "CreateSubscriptionRequest", "CreateSubscriptionResponse",
+  "NotificationMessage", "MonitoredItemNotification", "DataChangeNotification",
+  "SubscriptionAcknowledgement", "PublishRequest", "PublishResponse",
 ]
 
 [external]

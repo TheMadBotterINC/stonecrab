@@ -35,7 +35,13 @@ use super::browse_result::BrowseResult;
 use super::channel_security_token::ChannelSecurityToken;
 use super::endpoint_description::EndpointDescription;
 use super::message_security_mode::MessageSecurityMode;
+use super::monitored_item_create_request::MonitoredItemCreateRequest;
+use super::monitored_item_create_result::MonitoredItemCreateResult;
+use super::monitored_item_notification::MonitoredItemNotification;
+use super::monitoring_mode::MonitoringMode;
+use super::monitoring_parameters::MonitoringParameters;
 use super::node_class::NodeClass;
+use super::notification_message::NotificationMessage;
 use super::read_value_id::ReadValueId;
 use super::reference_description::ReferenceDescription;
 use super::request_header::RequestHeader;
@@ -43,6 +49,7 @@ use super::response_header::ResponseHeader;
 use super::security_token_request_type::SecurityTokenRequestType;
 use super::signature_data::SignatureData;
 use super::signed_software_certificate::SignedSoftwareCertificate;
+use super::subscription_acknowledgement::SubscriptionAcknowledgement;
 use super::timestamps_to_return::TimestampsToReturn;
 use super::user_token_policy::UserTokenPolicy;
 use super::user_token_type::UserTokenType;
@@ -276,6 +283,82 @@ pub(crate) enum ExtensionObjectDefinition {
     },
     WriteResponse {
         response_header: ResponseHeader,
+        results: Option<Vec<StatusCode>>,
+        diagnostic_infos: Option<Vec<DiagnosticInfo>>,
+    },
+    MonitoringParameters {
+        client_handle: u32,
+        sampling_interval: f64,
+        filter: ExtensionObject,
+        queue_size: u32,
+        discard_oldest: bool,
+    },
+    MonitoredItemCreateRequest {
+        item_to_monitor: ReadValueId,
+        monitoring_mode: MonitoringMode,
+        requested_parameters: MonitoringParameters,
+    },
+    MonitoredItemCreateResult {
+        status_code: StatusCode,
+        monitored_item_id: u32,
+        revised_sampling_interval: f64,
+        revised_queue_size: u32,
+        filter_result: ExtensionObject,
+    },
+    CreateMonitoredItemsRequest {
+        request_header: RequestHeader,
+        subscription_id: u32,
+        timestamps_to_return: TimestampsToReturn,
+        items_to_create: Option<Vec<MonitoredItemCreateRequest>>,
+    },
+    CreateMonitoredItemsResponse {
+        response_header: ResponseHeader,
+        results: Option<Vec<MonitoredItemCreateResult>>,
+        diagnostic_infos: Option<Vec<DiagnosticInfo>>,
+    },
+    CreateSubscriptionRequest {
+        request_header: RequestHeader,
+        requested_publishing_interval: f64,
+        requested_lifetime_count: u32,
+        requested_max_keep_alive_count: u32,
+        max_notifications_per_publish: u32,
+        publishing_enabled: bool,
+        priority: u8,
+    },
+    CreateSubscriptionResponse {
+        response_header: ResponseHeader,
+        subscription_id: u32,
+        revised_publishing_interval: f64,
+        revised_lifetime_count: u32,
+        revised_max_keep_alive_count: u32,
+    },
+    NotificationMessage {
+        sequence_number: u32,
+        publish_time: i64,
+        notification_data: Option<Vec<ExtensionObject>>,
+    },
+    DataChangeNotification {
+        monitored_items: Option<Vec<MonitoredItemNotification>>,
+        diagnostic_infos: Option<Vec<DiagnosticInfo>>,
+    },
+    MonitoredItemNotification {
+        client_handle: u32,
+        value: DataValue,
+    },
+    SubscriptionAcknowledgement {
+        subscription_id: u32,
+        sequence_number: u32,
+    },
+    PublishRequest {
+        request_header: RequestHeader,
+        subscription_acknowledgements: Option<Vec<SubscriptionAcknowledgement>>,
+    },
+    PublishResponse {
+        response_header: ResponseHeader,
+        subscription_id: u32,
+        available_sequence_numbers: Option<Vec<u32>>,
+        more_notifications: bool,
+        notification_message: NotificationMessage,
         results: Option<Vec<StatusCode>>,
         diagnostic_infos: Option<Vec<DiagnosticInfo>>,
     },
@@ -1345,26 +1428,11 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.AggregateFilterResult (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            742 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.MonitoringParameters (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            745 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.MonitoredItemCreateRequest (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            748 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.MonitoredItemCreateResult (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            751 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.CreateMonitoredItemsRequest (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            754 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.CreateMonitoredItemsResponse (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            742 => Self::parse_monitoring_parameters(reader, depth),
+            745 => Self::parse_monitored_item_create_request(reader, depth),
+            748 => Self::parse_monitored_item_create_result(reader, depth),
+            751 => Self::parse_create_monitored_items_request(reader, depth),
+            754 => Self::parse_create_monitored_items_response(reader, depth),
             757 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.MonitoredItemModifyRequest (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -1405,14 +1473,8 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.DeleteMonitoredItemsResponse (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            787 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.CreateSubscriptionRequest (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            790 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.CreateSubscriptionResponse (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            787 => Self::parse_create_subscription_request(reader, depth),
+            790 => Self::parse_create_subscription_response(reader, depth),
             793 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.ModifySubscriptionRequest (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -1429,22 +1491,13 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.SetPublishingModeResponse (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            805 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.NotificationMessage (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            805 => Self::parse_notification_message(reader, depth),
             947 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.NotificationData (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            811 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.DataChangeNotification (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            808 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.MonitoredItemNotification (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            811 => Self::parse_data_change_notification(reader, depth),
+            808 => Self::parse_monitored_item_notification(reader, depth),
             916 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.EventNotificationList (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -1461,18 +1514,9 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.StatusChangeNotification (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            823 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.SubscriptionAcknowledgement (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            826 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.PublishRequest (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            829 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.PublishResponse (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            823 => Self::parse_subscription_acknowledgement(reader),
+            826 => Self::parse_publish_request(reader, depth),
+            829 => Self::parse_publish_response(reader, depth),
             832 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.RepublishRequest (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -3136,6 +3180,593 @@ impl ExtensionObjectDefinition {
         })
     }
 
+    fn parse_monitoring_parameters(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let client_handle = reader.read_u32(ByteOrder::LittleEndian)?;
+        let sampling_interval = reader.read_f64(ByteOrder::LittleEndian)?;
+        let filter = ExtensionObject::parse(reader, depth)?;
+        let queue_size = reader.read_u32(ByteOrder::LittleEndian)?;
+        let bits_4 = reader.read_u8()?;
+        let discard_oldest = split_bits(bits_4, 7, 1)? != 0;
+        Ok(Self::MonitoringParameters {
+            client_handle,
+            sampling_interval,
+            filter,
+            queue_size,
+            discard_oldest,
+        })
+    }
+
+    fn parse_monitored_item_create_request(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let item_to_monitor = ReadValueId::parse(reader, depth, 628)?;
+        let monitoring_mode = MonitoringMode::parse(reader)?;
+        let requested_parameters = MonitoringParameters::parse(reader, depth, 742)?;
+        Ok(Self::MonitoredItemCreateRequest {
+            item_to_monitor,
+            monitoring_mode,
+            requested_parameters,
+        })
+    }
+
+    fn parse_monitored_item_create_result(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let status_code = StatusCode::parse(reader, depth)?;
+        let monitored_item_id = reader.read_u32(ByteOrder::LittleEndian)?;
+        let revised_sampling_interval = reader.read_f64(ByteOrder::LittleEndian)?;
+        let revised_queue_size = reader.read_u32(ByteOrder::LittleEndian)?;
+        let filter_result = ExtensionObject::parse(reader, depth)?;
+        Ok(Self::MonitoredItemCreateResult {
+            status_code,
+            monitored_item_id,
+            revised_sampling_interval,
+            revised_queue_size,
+            filter_result,
+        })
+    }
+
+    fn parse_create_monitored_items_request(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let request_header = RequestHeader::parse(reader, depth, 391)?;
+        let subscription_id = reader.read_u32(ByteOrder::LittleEndian)?;
+        let timestamps_to_return = TimestampsToReturn::parse(reader)?;
+        let no_of_items_to_create = reader.read_i32(ByteOrder::LittleEndian)?;
+        let items_to_create = {
+            let array_count = i64::from(no_of_items_to_create);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "itemsToCreate",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "itemsToCreate",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(MonitoredItemCreateRequest::parse(reader, depth, 745)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_items_to_create)
+            != (if items_to_create.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(items_to_create.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfItemsToCreate",
+                value: u64::from(no_of_items_to_create.unsigned_abs()),
+            });
+        }
+        Ok(Self::CreateMonitoredItemsRequest {
+            request_header,
+            subscription_id,
+            timestamps_to_return,
+            items_to_create,
+        })
+    }
+
+    fn parse_create_monitored_items_response(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let response_header = ResponseHeader::parse(reader, depth, 394)?;
+        let no_of_results = reader.read_i32(ByteOrder::LittleEndian)?;
+        let results = {
+            let array_count = i64::from(no_of_results);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "results",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "results",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(MonitoredItemCreateResult::parse(reader, depth, 748)?);
+                }
+                Some(array_items)
+            }
+        };
+        let no_of_diagnostic_infos = reader.read_i32(ByteOrder::LittleEndian)?;
+        let diagnostic_infos = {
+            let array_count = i64::from(no_of_diagnostic_infos);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "diagnosticInfos",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "diagnosticInfos",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(DiagnosticInfo::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_results)
+            != (if results.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(results.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfResults",
+                value: u64::from(no_of_results.unsigned_abs()),
+            });
+        }
+        if i64::from(no_of_diagnostic_infos)
+            != (if diagnostic_infos.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfDiagnosticInfos",
+                value: u64::from(no_of_diagnostic_infos.unsigned_abs()),
+            });
+        }
+        Ok(Self::CreateMonitoredItemsResponse {
+            response_header,
+            results,
+            diagnostic_infos,
+        })
+    }
+
+    fn parse_create_subscription_request(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let request_header = RequestHeader::parse(reader, depth, 391)?;
+        let requested_publishing_interval = reader.read_f64(ByteOrder::LittleEndian)?;
+        let requested_lifetime_count = reader.read_u32(ByteOrder::LittleEndian)?;
+        let requested_max_keep_alive_count = reader.read_u32(ByteOrder::LittleEndian)?;
+        let max_notifications_per_publish = reader.read_u32(ByteOrder::LittleEndian)?;
+        let bits_5 = reader.read_u8()?;
+        let publishing_enabled = split_bits(bits_5, 7, 1)? != 0;
+        let priority = reader.read_u8()?;
+        Ok(Self::CreateSubscriptionRequest {
+            request_header,
+            requested_publishing_interval,
+            requested_lifetime_count,
+            requested_max_keep_alive_count,
+            max_notifications_per_publish,
+            publishing_enabled,
+            priority,
+        })
+    }
+
+    fn parse_create_subscription_response(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let response_header = ResponseHeader::parse(reader, depth, 394)?;
+        let subscription_id = reader.read_u32(ByteOrder::LittleEndian)?;
+        let revised_publishing_interval = reader.read_f64(ByteOrder::LittleEndian)?;
+        let revised_lifetime_count = reader.read_u32(ByteOrder::LittleEndian)?;
+        let revised_max_keep_alive_count = reader.read_u32(ByteOrder::LittleEndian)?;
+        Ok(Self::CreateSubscriptionResponse {
+            response_header,
+            subscription_id,
+            revised_publishing_interval,
+            revised_lifetime_count,
+            revised_max_keep_alive_count,
+        })
+    }
+
+    fn parse_notification_message(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let sequence_number = reader.read_u32(ByteOrder::LittleEndian)?;
+        let publish_time = reader.read_i64(ByteOrder::LittleEndian)?;
+        let no_of_notification_data = reader.read_i32(ByteOrder::LittleEndian)?;
+        let notification_data = {
+            let array_count = i64::from(no_of_notification_data);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "notificationData",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "notificationData",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(ExtensionObject::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_notification_data)
+            != (if notification_data.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(notification_data.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfNotificationData",
+                value: u64::from(no_of_notification_data.unsigned_abs()),
+            });
+        }
+        Ok(Self::NotificationMessage {
+            sequence_number,
+            publish_time,
+            notification_data,
+        })
+    }
+
+    fn parse_data_change_notification(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let no_of_monitored_items = reader.read_i32(ByteOrder::LittleEndian)?;
+        let monitored_items = {
+            let array_count = i64::from(no_of_monitored_items);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "monitoredItems",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "monitoredItems",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(MonitoredItemNotification::parse(reader, depth, 808)?);
+                }
+                Some(array_items)
+            }
+        };
+        let no_of_diagnostic_infos = reader.read_i32(ByteOrder::LittleEndian)?;
+        let diagnostic_infos = {
+            let array_count = i64::from(no_of_diagnostic_infos);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "diagnosticInfos",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "diagnosticInfos",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(DiagnosticInfo::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_monitored_items)
+            != (if monitored_items.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(monitored_items.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfMonitoredItems",
+                value: u64::from(no_of_monitored_items.unsigned_abs()),
+            });
+        }
+        if i64::from(no_of_diagnostic_infos)
+            != (if diagnostic_infos.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfDiagnosticInfos",
+                value: u64::from(no_of_diagnostic_infos.unsigned_abs()),
+            });
+        }
+        Ok(Self::DataChangeNotification {
+            monitored_items,
+            diagnostic_infos,
+        })
+    }
+
+    fn parse_monitored_item_notification(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let client_handle = reader.read_u32(ByteOrder::LittleEndian)?;
+        let value = DataValue::parse(reader, depth)?;
+        Ok(Self::MonitoredItemNotification {
+            client_handle,
+            value,
+        })
+    }
+
+    fn parse_subscription_acknowledgement(
+        reader: &mut BoundedReader<'_>,
+    ) -> Result<Self, ParseError> {
+        let subscription_id = reader.read_u32(ByteOrder::LittleEndian)?;
+        let sequence_number = reader.read_u32(ByteOrder::LittleEndian)?;
+        Ok(Self::SubscriptionAcknowledgement {
+            subscription_id,
+            sequence_number,
+        })
+    }
+
+    fn parse_publish_request(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let request_header = RequestHeader::parse(reader, depth, 391)?;
+        let no_of_subscription_acknowledgements = reader.read_i32(ByteOrder::LittleEndian)?;
+        let subscription_acknowledgements = {
+            let array_count = i64::from(no_of_subscription_acknowledgements);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "subscriptionAcknowledgements",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "subscriptionAcknowledgements",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(SubscriptionAcknowledgement::parse(reader, depth, 823)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_subscription_acknowledgements)
+            != (if subscription_acknowledgements.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(subscription_acknowledgements.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfSubscriptionAcknowledgements",
+                value: u64::from(no_of_subscription_acknowledgements.unsigned_abs()),
+            });
+        }
+        Ok(Self::PublishRequest {
+            request_header,
+            subscription_acknowledgements,
+        })
+    }
+
+    fn parse_publish_response(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let response_header = ResponseHeader::parse(reader, depth, 394)?;
+        let subscription_id = reader.read_u32(ByteOrder::LittleEndian)?;
+        let no_of_available_sequence_numbers = reader.read_i32(ByteOrder::LittleEndian)?;
+        let available_sequence_numbers = {
+            let array_count = i64::from(no_of_available_sequence_numbers);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "availableSequenceNumbers",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                let array_needed = array_count.checked_mul(4).ok_or(ParseError::Overflow)?;
+                if array_needed > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "availableSequenceNumbers",
+                        count: array_count,
+                        max: reader.remaining().checked_div(4).unwrap_or(0),
+                    });
+                }
+                let mut array_items = Vec::with_capacity(array_count);
+                for _ in 0..array_count {
+                    array_items.push(reader.read_u32(ByteOrder::LittleEndian)?);
+                }
+                Some(array_items)
+            }
+        };
+        let bits_6 = reader.read_u8()?;
+        let more_notifications = split_bits(bits_6, 7, 1)? != 0;
+        let notification_message = NotificationMessage::parse(reader, depth, 805)?;
+        let no_of_results = reader.read_i32(ByteOrder::LittleEndian)?;
+        let results = {
+            let array_count = i64::from(no_of_results);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "results",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "results",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(StatusCode::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        let no_of_diagnostic_infos = reader.read_i32(ByteOrder::LittleEndian)?;
+        let diagnostic_infos = {
+            let array_count = i64::from(no_of_diagnostic_infos);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "diagnosticInfos",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "diagnosticInfos",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(DiagnosticInfo::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_available_sequence_numbers)
+            != (if available_sequence_numbers.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(available_sequence_numbers.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfAvailableSequenceNumbers",
+                value: u64::from(no_of_available_sequence_numbers.unsigned_abs()),
+            });
+        }
+        if i64::from(no_of_results)
+            != (if results.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(results.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfResults",
+                value: u64::from(no_of_results.unsigned_abs()),
+            });
+        }
+        if i64::from(no_of_diagnostic_infos)
+            != (if diagnostic_infos.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfDiagnosticInfos",
+                value: u64::from(no_of_diagnostic_infos.unsigned_abs()),
+            });
+        }
+        Ok(Self::PublishResponse {
+            response_header,
+            subscription_id,
+            available_sequence_numbers,
+            more_notifications,
+            notification_message,
+            results,
+            diagnostic_infos,
+        })
+    }
+
     pub(crate) fn serialize(
         &self,
         writer: &mut BoundedWriter,
@@ -3207,6 +3838,39 @@ impl ExtensionObjectDefinition {
             Self::WriteValue { .. } => self.serialize_write_value(writer, depth),
             Self::WriteRequest { .. } => self.serialize_write_request(writer, depth),
             Self::WriteResponse { .. } => self.serialize_write_response(writer, depth),
+            Self::MonitoringParameters { .. } => {
+                self.serialize_monitoring_parameters(writer, depth)
+            }
+            Self::MonitoredItemCreateRequest { .. } => {
+                self.serialize_monitored_item_create_request(writer, depth)
+            }
+            Self::MonitoredItemCreateResult { .. } => {
+                self.serialize_monitored_item_create_result(writer, depth)
+            }
+            Self::CreateMonitoredItemsRequest { .. } => {
+                self.serialize_create_monitored_items_request(writer, depth)
+            }
+            Self::CreateMonitoredItemsResponse { .. } => {
+                self.serialize_create_monitored_items_response(writer, depth)
+            }
+            Self::CreateSubscriptionRequest { .. } => {
+                self.serialize_create_subscription_request(writer, depth)
+            }
+            Self::CreateSubscriptionResponse { .. } => {
+                self.serialize_create_subscription_response(writer, depth)
+            }
+            Self::NotificationMessage { .. } => self.serialize_notification_message(writer, depth),
+            Self::DataChangeNotification { .. } => {
+                self.serialize_data_change_notification(writer, depth)
+            }
+            Self::MonitoredItemNotification { .. } => {
+                self.serialize_monitored_item_notification(writer, depth)
+            }
+            Self::SubscriptionAcknowledgement { .. } => {
+                self.serialize_subscription_acknowledgement(writer)
+            }
+            Self::PublishRequest { .. } => self.serialize_publish_request(writer, depth),
+            Self::PublishResponse { .. } => self.serialize_publish_response(writer, depth),
         }
     }
 
@@ -4343,6 +5007,428 @@ impl ExtensionObjectDefinition {
             });
         };
         response_header.serialize(writer, depth)?;
+        let no_of_results = i32::try_from(if results.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(results.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_results, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = results {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        let no_of_diagnostic_infos = i32::try_from(if diagnostic_infos.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_diagnostic_infos, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = diagnostic_infos {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_monitoring_parameters(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::MonitoringParameters {
+            client_handle,
+            sampling_interval,
+            filter,
+            queue_size,
+            discard_oldest,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.MonitoringParameters",
+                value: 0,
+            });
+        };
+        writer.write_u32(*client_handle, ByteOrder::LittleEndian)?;
+        writer.write_f64(*sampling_interval, ByteOrder::LittleEndian)?;
+        filter.serialize(writer, depth)?;
+        writer.write_u32(*queue_size, ByteOrder::LittleEndian)?;
+        writer.write_u8(join_bits(0x00, 7, 1, u8::from(*discard_oldest))?)
+    }
+
+    fn serialize_monitored_item_create_request(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::MonitoredItemCreateRequest {
+            item_to_monitor,
+            monitoring_mode,
+            requested_parameters,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.MonitoredItemCreateRequest",
+                value: 0,
+            });
+        };
+        item_to_monitor.serialize(writer, depth)?;
+        monitoring_mode.serialize(writer)?;
+        requested_parameters.serialize(writer, depth)
+    }
+
+    fn serialize_monitored_item_create_result(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::MonitoredItemCreateResult {
+            status_code,
+            monitored_item_id,
+            revised_sampling_interval,
+            revised_queue_size,
+            filter_result,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.MonitoredItemCreateResult",
+                value: 0,
+            });
+        };
+        status_code.serialize(writer, depth)?;
+        writer.write_u32(*monitored_item_id, ByteOrder::LittleEndian)?;
+        writer.write_f64(*revised_sampling_interval, ByteOrder::LittleEndian)?;
+        writer.write_u32(*revised_queue_size, ByteOrder::LittleEndian)?;
+        filter_result.serialize(writer, depth)
+    }
+
+    fn serialize_create_monitored_items_request(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::CreateMonitoredItemsRequest {
+            request_header,
+            subscription_id,
+            timestamps_to_return,
+            items_to_create,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.CreateMonitoredItemsRequest",
+                value: 0,
+            });
+        };
+        request_header.serialize(writer, depth)?;
+        writer.write_u32(*subscription_id, ByteOrder::LittleEndian)?;
+        timestamps_to_return.serialize(writer)?;
+        let no_of_items_to_create = i32::try_from(if items_to_create.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(items_to_create.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_items_to_create, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = items_to_create {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_create_monitored_items_response(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::CreateMonitoredItemsResponse {
+            response_header,
+            results,
+            diagnostic_infos,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.CreateMonitoredItemsResponse",
+                value: 0,
+            });
+        };
+        response_header.serialize(writer, depth)?;
+        let no_of_results = i32::try_from(if results.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(results.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_results, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = results {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        let no_of_diagnostic_infos = i32::try_from(if diagnostic_infos.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_diagnostic_infos, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = diagnostic_infos {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_create_subscription_request(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::CreateSubscriptionRequest {
+            request_header,
+            requested_publishing_interval,
+            requested_lifetime_count,
+            requested_max_keep_alive_count,
+            max_notifications_per_publish,
+            publishing_enabled,
+            priority,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.CreateSubscriptionRequest",
+                value: 0,
+            });
+        };
+        request_header.serialize(writer, depth)?;
+        writer.write_f64(*requested_publishing_interval, ByteOrder::LittleEndian)?;
+        writer.write_u32(*requested_lifetime_count, ByteOrder::LittleEndian)?;
+        writer.write_u32(*requested_max_keep_alive_count, ByteOrder::LittleEndian)?;
+        writer.write_u32(*max_notifications_per_publish, ByteOrder::LittleEndian)?;
+        writer.write_u8(join_bits(0x00, 7, 1, u8::from(*publishing_enabled))?)?;
+        writer.write_u8(*priority)
+    }
+
+    fn serialize_create_subscription_response(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::CreateSubscriptionResponse {
+            response_header,
+            subscription_id,
+            revised_publishing_interval,
+            revised_lifetime_count,
+            revised_max_keep_alive_count,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.CreateSubscriptionResponse",
+                value: 0,
+            });
+        };
+        response_header.serialize(writer, depth)?;
+        writer.write_u32(*subscription_id, ByteOrder::LittleEndian)?;
+        writer.write_f64(*revised_publishing_interval, ByteOrder::LittleEndian)?;
+        writer.write_u32(*revised_lifetime_count, ByteOrder::LittleEndian)?;
+        writer.write_u32(*revised_max_keep_alive_count, ByteOrder::LittleEndian)
+    }
+
+    fn serialize_notification_message(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::NotificationMessage {
+            sequence_number,
+            publish_time,
+            notification_data,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.NotificationMessage",
+                value: 0,
+            });
+        };
+        writer.write_u32(*sequence_number, ByteOrder::LittleEndian)?;
+        writer.write_i64(*publish_time, ByteOrder::LittleEndian)?;
+        let no_of_notification_data = i32::try_from(if notification_data.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(notification_data.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_notification_data, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = notification_data {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_data_change_notification(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::DataChangeNotification {
+            monitored_items,
+            diagnostic_infos,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.DataChangeNotification",
+                value: 0,
+            });
+        };
+        let no_of_monitored_items = i32::try_from(if monitored_items.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(monitored_items.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_monitored_items, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = monitored_items {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        let no_of_diagnostic_infos = i32::try_from(if diagnostic_infos.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_diagnostic_infos, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = diagnostic_infos {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_monitored_item_notification(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::MonitoredItemNotification {
+            client_handle,
+            value,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.MonitoredItemNotification",
+                value: 0,
+            });
+        };
+        writer.write_u32(*client_handle, ByteOrder::LittleEndian)?;
+        value.serialize(writer, depth)
+    }
+
+    fn serialize_subscription_acknowledgement(
+        &self,
+        writer: &mut BoundedWriter,
+    ) -> Result<(), ParseError> {
+        let Self::SubscriptionAcknowledgement {
+            subscription_id,
+            sequence_number,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.SubscriptionAcknowledgement",
+                value: 0,
+            });
+        };
+        writer.write_u32(*subscription_id, ByteOrder::LittleEndian)?;
+        writer.write_u32(*sequence_number, ByteOrder::LittleEndian)
+    }
+
+    fn serialize_publish_request(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::PublishRequest {
+            request_header,
+            subscription_acknowledgements,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.PublishRequest",
+                value: 0,
+            });
+        };
+        request_header.serialize(writer, depth)?;
+        let no_of_subscription_acknowledgements =
+            i32::try_from(if subscription_acknowledgements.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(subscription_acknowledgements.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+            .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_subscription_acknowledgements, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = subscription_acknowledgements {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_publish_response(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::PublishResponse {
+            response_header,
+            subscription_id,
+            available_sequence_numbers,
+            more_notifications,
+            notification_message,
+            results,
+            diagnostic_infos,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.PublishResponse",
+                value: 0,
+            });
+        };
+        response_header.serialize(writer, depth)?;
+        writer.write_u32(*subscription_id, ByteOrder::LittleEndian)?;
+        let no_of_available_sequence_numbers =
+            i32::try_from(if available_sequence_numbers.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(available_sequence_numbers.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+            .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_available_sequence_numbers, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = available_sequence_numbers {
+            for array_item in array_items {
+                writer.write_u32(*array_item, ByteOrder::LittleEndian)?;
+            }
+        }
+        writer.write_u8(join_bits(0x00, 7, 1, u8::from(*more_notifications))?)?;
+        notification_message.serialize(writer, depth)?;
         let no_of_results = i32::try_from(if results.is_none() {
             -1_i64
         } else {

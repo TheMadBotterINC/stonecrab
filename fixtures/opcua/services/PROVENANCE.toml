@@ -228,3 +228,81 @@ name = "BrowseNextResponse"
 encoding_id = 536
 valid = "BrowseNextResponse.hex"
 negative = "BrowseNextResponse-truncated.hex"
+
+[[vector]]
+name = "MonitoringParameters"
+encoding_id = 742
+valid = "MonitoringParameters.hex"
+negative = "MonitoringParameters-truncated.hex"
+
+[[vector]]
+name = "MonitoredItemCreateRequest"
+encoding_id = 745
+valid = "MonitoredItemCreateRequest.hex"
+negative = "MonitoredItemCreateRequest-truncated.hex"
+
+[[vector]]
+name = "MonitoredItemCreateResult"
+encoding_id = 748
+valid = "MonitoredItemCreateResult.hex"
+negative = "MonitoredItemCreateResult-truncated.hex"
+
+[[vector]]
+name = "CreateMonitoredItemsRequest"
+encoding_id = 751
+valid = "CreateMonitoredItemsRequest.hex"
+negative = "CreateMonitoredItemsRequest-truncated.hex"
+
+[[vector]]
+name = "CreateMonitoredItemsResponse"
+encoding_id = 754
+valid = "CreateMonitoredItemsResponse.hex"
+negative = "CreateMonitoredItemsResponse-truncated.hex"
+
+[[vector]]
+name = "CreateSubscriptionRequest"
+encoding_id = 787
+valid = "CreateSubscriptionRequest.hex"
+negative = "CreateSubscriptionRequest-truncated.hex"
+
+[[vector]]
+name = "CreateSubscriptionResponse"
+encoding_id = 790
+valid = "CreateSubscriptionResponse.hex"
+negative = "CreateSubscriptionResponse-truncated.hex"
+
+[[vector]]
+name = "NotificationMessage"
+encoding_id = 805
+valid = "NotificationMessage.hex"
+negative = "NotificationMessage-truncated.hex"
+
+[[vector]]
+name = "MonitoredItemNotification"
+encoding_id = 808
+valid = "MonitoredItemNotification.hex"
+negative = "MonitoredItemNotification-truncated.hex"
+
+[[vector]]
+name = "DataChangeNotification"
+encoding_id = 811
+valid = "DataChangeNotification.hex"
+negative = "DataChangeNotification-truncated.hex"
+
+[[vector]]
+name = "SubscriptionAcknowledgement"
+encoding_id = 823
+valid = "SubscriptionAcknowledgement.hex"
+negative = "SubscriptionAcknowledgement-truncated.hex"
+
+[[vector]]
+name = "PublishRequest"
+encoding_id = 826
+valid = "PublishRequest.hex"
+negative = "PublishRequest-truncated.hex"
+
+[[vector]]
+name = "PublishResponse"
+encoding_id = 829
+valid = "PublishResponse.hex"
+negative = "PublishResponse-truncated.hex"

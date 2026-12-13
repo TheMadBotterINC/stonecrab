@@ -143,7 +143,13 @@ src/opcua/generated/channel_security_token.rs
 src/opcua/generated/endpoint_description.rs
 src/opcua/generated/extension_object_definition.rs
 src/opcua/generated/message_security_mode.rs
+src/opcua/generated/monitored_item_create_request.rs
+src/opcua/generated/monitored_item_create_result.rs
+src/opcua/generated/monitored_item_notification.rs
+src/opcua/generated/monitoring_mode.rs
+src/opcua/generated/monitoring_parameters.rs
 src/opcua/generated/node_class.rs
+src/opcua/generated/notification_message.rs
 src/opcua/generated/opcua_status_code.rs
 src/opcua/generated/read_value_id.rs
 src/opcua/generated/reference_description.rs
@@ -152,6 +158,7 @@ src/opcua/generated/response_header.rs
 src/opcua/generated/security_token_request_type.rs
 src/opcua/generated/signature_data.rs
 src/opcua/generated/signed_software_certificate.rs
+src/opcua/generated/subscription_acknowledgement.rs
 src/opcua/generated/timestamps_to_return.rs
 src/opcua/generated/user_token_policy.rs
 src/opcua/generated/user_token_type.rs

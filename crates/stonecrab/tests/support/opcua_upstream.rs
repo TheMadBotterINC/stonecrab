@@ -36,37 +36,8 @@ const SUITES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-// S123 must empty this exact list as the owning services are generated.
-const REFUSALS: [(&str, i32, &str); 5] = [
-    (
-        "raw/opc-ua-publish-response-payload-data-change",
-        829,
-        "PublishResponse",
-    ),
-    (
-        "raw/opc-ua-publish-response-payload-event-notification",
-        829,
-        "PublishResponse",
-    ),
-    (
-        "raw/opc-ua-notification-message",
-        805,
-        "NotificationMessage",
-    ),
-    (
-        "raw/opc-ua-monitored-item-notification",
-        808,
-        "MonitoredItemNotification",
-    ),
-    (
-        "raw/opc-ua-monitoring-parameters",
-        742,
-        "MonitoringParameters",
-    ),
-];
 const CANONICAL_READ: &str = "driver/send-read-request";
-// This envelope round-trips opaquely; it is not evidence of DataChangeNotification support.
-const OPAQUE: &str = "raw/opc-ua-extension-object";
+const DATA_CHANGE: &str = "raw/opc-ua-extension-object";
 
 fn directory() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/opcua/upstream")
@@ -462,7 +433,7 @@ fn rendered(vectors: &[Vector]) -> BTreeMap<String, String> {
             format!("{}.expected.json", vector.name),
             format!("{}\n", serde_json::to_string_pretty(&expected).unwrap()),
         );
-        writeln!(&mut provenance,"\n[[vector]]\nname = {}\nsource = \"upstream_fixture\"\norigin = {}\nlicense = \"Apache-2.0\"\nnote = \"UNVERIFIED-capture; derived XML bytes use serializer-computed implicit lengths; inspect expected.json adjustments. Disabled services are listed in opcua_upstream.rs and must be enabled by S123.\"",serde_json::to_string(&vector.name).expect("quoted TOML name"),serde_json::to_string(&vector.origin).expect("quoted TOML origin")).unwrap();
+        writeln!(&mut provenance,"\n[[vector]]\nname = {}\nsource = \"upstream_fixture\"\norigin = {}\nlicense = \"Apache-2.0\"\nnote = \"UNVERIFIED-capture; derived XML bytes use serializer-computed implicit lengths; inspect expected.json adjustments.\"",serde_json::to_string(&vector.name).expect("quoted TOML name"),serde_json::to_string(&vector.origin).expect("quoted TOML origin")).unwrap();
     }
     files.insert("PROVENANCE.toml".to_owned(), provenance);
     files
@@ -594,7 +565,7 @@ fn service(
 }
 #[expect(
     clippy::unwrap_in_result,
-    reason = "carrier frames must be valid; only disabled generated-body errors enter the refusal list"
+    reason = "carrier frames and expected encoding ids come from the pinned corpus"
 )]
 fn round_trip(
     bytes: &[u8],
@@ -623,7 +594,14 @@ fn round_trip(
         "ExtensionObject" => {
             let value = ExtensionObject::parse(&mut reader, Depth::new())?;
             reader.expect_eof()?;
-            assert_eq!(matches!(value.body, ExtensionBody::Raw(_)), name == OPAQUE);
+            assert!(matches!(value.body, ExtensionBody::Known(_)), "{name}");
+            if name == DATA_CHANGE {
+                assert_upstream_data_change(
+                    &value,
+                    133_680_337_316_160_000,
+                    133_680_337_406_580_000,
+                );
+            }
             value.serialize(&mut writer, Depth::new())?;
         }
         "ExtensionObjectDefinition" => return service(bytes, id.unwrap(), false),
@@ -652,62 +630,121 @@ fn round_trip(
     Ok(writer.into_bytes())
 }
 
+// ParserSerializerTestsuite.xml has the same Int32 value in two timestamped samples.
+fn assert_upstream_data_change(value: &ExtensionObject, source: i64, server: i64) {
+    use crate::opcua::codec::{DateTime, Scalar, VariantValue};
+
+    assert_eq!(
+        value.type_id,
+        ExpandedNodeId::local(NodeId::numeric(0, 811))
+    );
+    let ExtensionBody::Known(body) = &value.body else {
+        panic!("expected a decoded DataChangeNotification");
+    };
+    let Service::DataChangeNotification {
+        monitored_items: Some(items),
+        diagnostic_infos: Some(diagnostics),
+    } = body.as_ref()
+    else {
+        panic!("expected both arrays from the data change fixture");
+    };
+    let [item] = items.as_slice() else {
+        panic!("expected one monitored item");
+    };
+    assert_eq!(item.client_handle, 1);
+    assert_eq!(
+        item.value.value.as_ref().expect("variant").value,
+        VariantValue::Scalar(Scalar::Int32(32))
+    );
+    assert_eq!(item.value.status, None);
+    assert_eq!(item.value.source_timestamp, Some(DateTime(source)));
+    assert_eq!(item.value.server_timestamp, Some(DateTime(server)));
+    assert!(diagnostics.is_empty(), "an empty array differs from null");
+}
+
 #[test]
-fn opcua_upstream_vectors_round_trip_or_match_the_exact_disabled_service_list() {
+fn opcua_upstream_publish_decodes_data_changes_and_keeps_event_bodies_opaque() {
     let loaded = load_dir(&directory()).unwrap();
-    let mut refused = BTreeSet::new();
-    let mut supported = 0;
-    for vector in loaded {
-        match round_trip(
-            &vector.bytes,
-            vector.expected.as_ref().unwrap(),
-            &vector.name,
-        ) {
-            Ok(bytes) => {
-                if vector.name == CANONICAL_READ {
-                    let expected = vector
-                        .expected
-                        .as_ref()
-                        .expect("metadata")
-                        .get("reencodes_as")
-                        .expect("named canonical form")
-                        .as_str()
-                        .expect("hex");
-                    assert_eq!(bytes, load_hex(expected).expect("canonical bytes"));
-                    assert_eq!(bytes, canonical_read(&vector.bytes));
-                } else {
-                    assert_eq!(bytes, vector.bytes, "{}", vector.name);
-                }
-                assert!(
-                    !REFUSALS.iter().any(|(name, _, _)| *name == vector.name),
-                    "remove newly enabled service from REFUSALS: {}",
-                    vector.name
-                );
-                supported += 1;
-            }
-            Err(ParseError::InvalidDiscriminator { field, value }) => {
-                let (_, id, kind) = REFUSALS
-                    .iter()
-                    .find(|(name, _, _)| *name == vector.name)
-                    .unwrap_or_else(|| panic!("unlisted refusal {}: {field}/{value}", vector.name));
-                assert_eq!(
-                    field,
-                    format!("ExtensionObjectDefinition.{kind} (disabled)")
-                );
-                assert_eq!(value, u64::try_from(*id).unwrap());
-                refused.insert(vector.name);
-            }
-            Err(error) => panic!("unexpected refusal {}: {error}", vector.name),
+    let decode = |name: &str, id| {
+        let vector = loaded
+            .iter()
+            .find(|vector| vector.name == name)
+            .expect("pinned vector");
+        let mut reader = BoundedReader::new(&vector.bytes);
+        let service = Service::parse(&mut reader, Depth::new(), id).expect("service");
+        reader.expect_eof().expect("one complete body");
+        service
+    };
+    let Service::MonitoringParameters {
+        client_handle,
+        filter,
+        queue_size,
+        discard_oldest,
+        ..
+    } = decode("raw/opc-ua-monitoring-parameters", 742)
+    else {
+        panic!("expected monitoring parameters");
+    };
+    assert_eq!(
+        (client_handle, queue_size, discard_oldest),
+        (5, u32::MAX, false)
+    );
+    assert_eq!(
+        filter.type_id,
+        ExpandedNodeId::local(NodeId::numeric(0, 727))
+    );
+    assert!(matches!(filter.body, ExtensionBody::Raw(_)));
+    for (name, subscription) in [
+        ("raw/opc-ua-publish-response-payload-data-change", 1),
+        ("raw/opc-ua-publish-response-payload-event-notification", 3),
+    ] {
+        let Service::PublishResponse {
+            subscription_id,
+            notification_message,
+            more_notifications,
+            ..
+        } = decode(name, 829)
+        else {
+            panic!("expected a PublishResponse");
+        };
+        assert_eq!(subscription_id, subscription);
+        assert!(!more_notifications);
+        assert_eq!(notification_message.sequence_number, 1);
+        let Some([value]) = notification_message.notification_data.as_deref() else {
+            panic!("expected one notification");
+        };
+        if subscription == 1 {
+            assert_upstream_data_change(value, 133_679_742_779_510_000, 133_679_742_810_950_000);
+        } else {
+            assert_eq!(
+                value.type_id,
+                ExpandedNodeId::local(NodeId::numeric(0, 916))
+            );
+            assert!(matches!(value.body, ExtensionBody::Raw(_)));
         }
     }
-    assert_eq!(supported, 18);
-    assert_eq!(
-        refused,
-        REFUSALS
-            .iter()
-            .map(|(name, _, _)| (*name).to_owned())
-            .collect()
-    );
+}
+
+#[test]
+fn opcua_upstream_vectors_all_round_trip_with_one_canonical_read() {
+    let loaded = load_dir(&directory()).unwrap();
+    assert_eq!(loaded.len(), 23);
+    for vector in loaded {
+        let metadata = vector.expected.as_ref().expect("metadata");
+        let bytes = round_trip(&vector.bytes, metadata, &vector.name)
+            .unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+        if vector.name == CANONICAL_READ {
+            let expected = metadata
+                .get("reencodes_as")
+                .expect("named canonical form")
+                .as_str()
+                .expect("hex");
+            assert_eq!(bytes, load_hex(expected).expect("canonical bytes"));
+            assert_eq!(bytes, canonical_read(&vector.bytes));
+        } else {
+            assert_eq!(bytes, vector.bytes, "{}", vector.name);
+        }
+    }
 }
 
 // # Compatibility: docs/parity/opcua.md#OPCUA-WIRE-HELLO-ACK

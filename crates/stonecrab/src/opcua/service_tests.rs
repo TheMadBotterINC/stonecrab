@@ -95,6 +95,95 @@ fn envelope(id: u16, body: &[u8]) -> Vec<u8> {
     .concat()
 }
 
+// One monitored item in Reporting mode. The request asks for both timestamps and
+// the notification supplies both, an explicit Good status and a UInt32 value.
+fn subscription_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
+    let word = |n: u32| n.to_le_bytes().to_vec();
+    let interval = |millis: f64| millis.to_le_bytes().to_vec();
+    let parameters = [
+        word(5),
+        interval(25.5),
+        EMPTY_OBJECT.to_vec(),
+        word(8),
+        vec![1],
+    ]
+    .concat();
+    let item = [read_value(), word(2), parameters.clone()].concat();
+    let result = [
+        word(0),
+        word(17),
+        interval(50.0),
+        word(4),
+        EMPTY_OBJECT.to_vec(),
+    ]
+    .concat();
+    let create = [request_header(), word(9), word(2), word(1), item.clone()].concat();
+    let created = [response_header(), word(1), result.clone(), NULL.to_vec()].concat();
+    let subscribe = [
+        request_header(),
+        interval(25.5),
+        word(12_000),
+        word(5),
+        word(65_536),
+        vec![1, 0],
+    ]
+    .concat();
+    let subscribed = [
+        response_header(),
+        word(9),
+        interval(50.0),
+        word(12_000),
+        word(5),
+    ]
+    .concat();
+    let notification = [
+        word(5),
+        vec![0x0F, 7],
+        word(42),
+        word(0),
+        10_i64.to_le_bytes().to_vec(),
+        11_i64.to_le_bytes().to_vec(),
+    ]
+    .concat();
+    let change = [word(1), notification.clone(), NULL.to_vec()].concat();
+    let message = [
+        word(3),
+        12_i64.to_le_bytes().to_vec(),
+        word(1),
+        envelope(811, &change),
+    ]
+    .concat();
+    let acknowledgement = [word(9), word(2)].concat();
+    let publish = [request_header(), word(1), acknowledgement.clone()].concat();
+    let published = [
+        response_header(),
+        word(9),
+        word(1),
+        word(3),
+        vec![1],
+        message.clone(),
+        word(1),
+        word(0),
+        NULL.to_vec(),
+    ]
+    .concat();
+    vec![
+        ("MonitoringParameters", 742, parameters),
+        ("MonitoredItemCreateRequest", 745, item),
+        ("MonitoredItemCreateResult", 748, result),
+        ("CreateMonitoredItemsRequest", 751, create),
+        ("CreateMonitoredItemsResponse", 754, created),
+        ("CreateSubscriptionRequest", 787, subscribe),
+        ("CreateSubscriptionResponse", 790, subscribed),
+        ("NotificationMessage", 805, message),
+        ("MonitoredItemNotification", 808, notification),
+        ("DataChangeNotification", 811, change),
+        ("SubscriptionAcknowledgement", 823, acknowledgement),
+        ("PublishRequest", 826, publish),
+        ("PublishResponse", 829, published),
+    ]
+}
+
 fn vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
     vec![
         ("ViewDescription", 513, [vec![0, 0], vec![0; 12]].concat()),
@@ -367,8 +456,13 @@ fn local(id: u32) -> ExpandedNodeId {
 
 #[test]
 fn opcua_every_generated_service_has_positive_and_negative_vectors() {
-    let all = vectors();
-    assert_eq!(all.len(), 37, "S112 connection/read/write/browse closure");
+    let mut all = vectors();
+    all.extend(subscription_vectors());
+    assert_eq!(
+        all.len(),
+        50,
+        "S115 includes data change monitoring and publish"
+    );
     for (name, id, body) in all {
         assert_eq!(
             fixture(name, false),
@@ -437,6 +531,62 @@ fn opcua_every_generated_service_has_positive_and_negative_vectors() {
             "{name} envelope round trip"
         );
     }
+}
+
+#[test]
+fn opcua_subscription_vectors_seed_full_and_truncated_service_bodies() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/fuzz_opcua_service");
+    for (name, id, mut body) in subscription_vectors() {
+        for suffix in ["", "-truncated"] {
+            let seed = std::fs::read(corpus.join(format!("{name}{suffix}"))).expect("fuzz seed");
+            let expected = [i32::from(id).to_le_bytes().as_slice(), body.as_slice()].concat();
+            assert_eq!(seed, expected, "{name}{suffix}");
+            assert_eq!(fixture(name, !suffix.is_empty()), body, "{name}{suffix}");
+            body.pop();
+        }
+    }
+}
+
+#[test]
+fn opcua_subscription_bodies_reject_unknown_modes_and_malformed_nested_counts() {
+    let unknown_mode = [
+        read_value(),
+        3_u32.to_le_bytes().to_vec(),
+        fixture("MonitoringParameters", false),
+    ]
+    .concat();
+    assert!(matches!(
+        parse(&envelope(745, &unknown_mode)),
+        Err(ParseError::InvalidDiscriminator {
+            field: "MonitoringMode",
+            value: 3
+        })
+    ));
+    let oversized = [vec![0; 12], i32::MAX.to_le_bytes().to_vec()].concat();
+    assert!(matches!(
+        parse(&envelope(805, &oversized)),
+        Err(ParseError::CountLimit {
+            field: "notificationData",
+            ..
+        })
+    ));
+    let malformed = [
+        vec![0; 12],
+        1_i32.to_le_bytes().to_vec(),
+        envelope(811, &(-2_i32).to_le_bytes()),
+    ]
+    .concat();
+    assert!(
+        matches!(
+            parse(&envelope(805, &malformed)),
+            Err(ParseError::InvalidDiscriminator {
+                field: "monitoredItems",
+                ..
+            })
+        ),
+        "a malformed known data change cannot fall back to raw bytes"
+    );
 }
 
 #[test]

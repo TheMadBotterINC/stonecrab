@@ -41,10 +41,15 @@ The original XML is unchanged. This does not relax runtime malformed-length chec
 
 ## Equivalence boundary
 
-There are **15 exact round-trips, one named canonical round-trip and seven exact
-service refusals** through the current codec subset. One of the exact round-trips,
-`raw/opc-ua-extension-object`, preserves DataChangeNotification (encoding id 811) as a Raw
-ExtensionObject body. It proves envelope preservation, not notification decoding.
+With the S115 codec additions, all 23 vectors decode. **22 round-trip byte for
+byte and one uses a documented canonical form.** The adapter fails on any service
+refusal. The two Write vectors became supported in S100. S115 enabled the five
+remaining vectors in the corpus, including the two Publish responses.
+
+The tests check the decoded `DataChangeNotification` (encoding id 811) in both
+`raw/opc-ua-extension-object` and the data-change Publish response. Each carries
+a single monitored item with client handle 1, an Int32 value of 32, and distinct
+source and server timestamps checked against the pinned XML.
 
 `driver/send-read-request` uses the seven-byte numeric NodeId form for namespace zero,
 id 2258. The existing Stonecrab codec emits the equivalent four-byte form, reducing the
@@ -53,18 +58,8 @@ forms decode to the same Read request and the compact result is idempotent. This
 the canonical-output precedent in the first-party built-in vectors and is recorded as
 `OPCUA-DIV-NUMERIC-NODE-ID-ENCODING`; runtime behavior is unchanged.
 
-The refusal test requires the exact disabled discriminator field and encoding id for
-each entry; any other failure, missing vector or newly supported entry fails the test.
-
-| Vector | Encoding id / disabled type | Owning slice |
-| --- | --- | --- |
-| raw/opc-ua-publish-response-payload-data-change | 829 / PublishResponse | S116 |
-| raw/opc-ua-publish-response-payload-event-notification | 829 / PublishResponse | S116; event content S118 |
-| raw/opc-ua-notification-message | 805 / NotificationMessage | S116 |
-| raw/opc-ua-monitored-item-notification | 808 / MonitoredItemNotification | S116 |
-| raw/opc-ua-monitoring-parameters | 742 / MonitoringParameters | S114 |
-| driver/send-write-request | 673 / WriteRequest | S100 |
-| driver/receive-write-response | 676 / WriteResponse | S100 |
-
-S123 must empty the refusal list and replace the opaque id-811 assertion with semantic
-DataChangeNotification coverage (S116). Full fourteen-service parity stays planned.
+Two nested event bodies still round-trip as opaque bytes. The monitoring
+parameters contain an `EventFilter` (id 727) and the event Publish response
+contains an `EventNotificationList` (id 916). S118 owns semantic decoding of
+these bodies. These fixtures exercise the private codec. They do not establish
+live subscription delivery or complete fourteen-service parity.
