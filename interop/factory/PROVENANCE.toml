@@ -64,6 +64,12 @@ license = "Apache-2.0"
 note = "Healthy, bad sensor status and optional connection outage checks."
 
 [[file]]
+path = "rust-coverage.sh"
+origin = "First-party example coverage runner using Cargo and the pinned Rust LLVM tools"
+license = "Apache-2.0"
+note = "Per-example line coverage for the factory client, profile validator and OPC UA browse."
+
+[[file]]
 path = "README.md"
 origin = "The virtual factory implementation and local verification"
 license = "Apache-2.0"

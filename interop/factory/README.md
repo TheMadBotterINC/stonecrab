@@ -8,8 +8,10 @@ are synthetic. This setup provides no evidence of physical hardware behavior.
 
 ## Run the checks
 
-From the repository root, with Rust and Docker Compose available, run either
-command. The second also disconnects all six devices during acquisition.
+From the repository root, with Rust and Docker Compose available, run
+`mise run factory` for the same offline validation and integrated outage check
+as CI. To run just the network tests and their unit suites, use either command
+below. The second also disconnects all six devices during acquisition.
 
 ```sh
 bash interop/factory/check.sh
@@ -18,7 +20,10 @@ bash interop/factory/check.sh --outage
 
 Both runs test the Rust examples and Python peers, browse four typed CNC
 variables, read each three times, then check normal acquisition and a sensor
-fault. Each run creates its own Compose project, removes it on exit and writes
+fault. The Rust clients are read-only. The Python suite opens private loopback
+listeners inside its test container and verifies that writes to all eight OPC UA
+variables and all four Modbus register blocks are explicitly refused.
+Each run creates its own Compose project, removes it on exit and writes
 logs under `target/interop-evidence/factory/`. Set `INTEROP_EVIDENCE_DIR` to
 change the parent directory. The tests require three free ports. To use
 alternatives, export `STONECRAB_MODBUS_PORT`, `STONECRAB_RTU_PORT` and
@@ -112,7 +117,20 @@ bash interop/factory/test.sh
 python -Bu interop/factory/server.py --scenario normal
 ```
 
-The Docker image uses Python 3.12 and precomputes asyncua's standard namespace
+To measure LLVM line coverage for all three Rust examples separately, stop
+the local peer and run the following with the Python environment above.
+
+```sh
+rustup component add llvm-tools-preview
+bash interop/factory/rust-coverage.sh
+```
+
+The script starts its own peer on temporary loopback ports. It requires all
+instrumented lines in each example to be covered across the combined test and
+executable runs. Reports are under `target/factory-rust-coverage/`.
+
+The Docker image installs only pinned Python 3.12 wheels and checks that the
+dependency list is complete. It precomputes asyncua's standard namespace
 to keep tracing its generated initialization code out of the test startup path.
 All peers and test dependencies stay outside the Rust package. See
 [PROVENANCE.toml](PROVENANCE.toml) for origins and dependency pins.
@@ -129,3 +147,8 @@ The clean run delivered 380 Good measurements. The fault run delivered 380
 observations including 76 Bad, with no failed reads. The transport outage
 produced 19 stale transitions with their previous receipt times intact.
 Every tag recovered in both cases. Exact sample counts depend on scheduling.
+
+The image also built locally for Linux x86-64 under emulation. The nine
+Python tests passed there with the same coverage and explicit write refusals.
+Linux mawk accepted both recovery logs and rejected the clean log as a fault
+trace. The Rust clients for these checks ran on macOS.
