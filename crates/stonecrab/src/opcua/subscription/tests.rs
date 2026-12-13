@@ -5,7 +5,7 @@ use crate::opcua::codec::Depth;
 use crate::opcua::generated::response_header::ResponseHeader;
 use crate::opcua::responder::response_header;
 use crate::testkit::{FakeClock, FixtureAddress};
-use crate::{Clock, Deadline, QueuePolicy, ResourceLimits, Tag, TagId};
+use crate::{Clock, Deadline, QueuePolicy, ResourceLimits, SubscriptionKind, Tag, TagId};
 use std::sync::Arc;
 
 fn header() -> RequestHeader {
@@ -99,7 +99,7 @@ fn opcua_the_publishing_interval_is_the_fastest_tag_duration() {
 fn opcua_the_revised_publishing_interval_is_adopted() {
     let (id, revised) = created(revision(9, 50.5, 0)).unwrap();
     assert_eq!((id, revised), (9, Duration::from_micros(50_500)));
-    let items = nodes(&changes([SubscribeOptions::default()]), 1, revised).unwrap();
+    let items = nodes(&changes([SubscribeOptions::default()]), 1, revised, &[]).unwrap();
     assert_eq!(
         items
             .first()
@@ -140,7 +140,7 @@ fn opcua_monitored_items_use_the_per_tag_sampling_interval() {
         SubscribeOptions::default().with_sampling_interval(Duration::ZERO),
         SubscribeOptions::default().with_server_queue_size(0),
     ]);
-    let items = nodes(&request, 8, Duration::from_millis(100)).unwrap();
+    let items = nodes(&request, 8, Duration::from_millis(100), &[]).unwrap();
     let actual: Vec<_> = items
         .iter()
         .map(|item| {
@@ -169,7 +169,7 @@ fn opcua_change_of_state_with_a_queue_and_no_duration_samples_at_the_fastest_rat
         SubscribeOptions::default(),
         SubscribeOptions::default().with_server_queue_size(u32::MAX),
     ]);
-    let items = nodes(&request, 2, Duration::from_millis(500)).unwrap();
+    let items = nodes(&request, 2, Duration::from_millis(500), &[]).unwrap();
     for item in items {
         assert_eq!(
             item.requested_parameters.sampling_interval.to_bits(),
@@ -181,7 +181,7 @@ fn opcua_change_of_state_with_a_queue_and_no_duration_samples_at_the_fastest_rat
 #[test]
 fn opcua_change_of_state_item_is_created_in_reporting_mode_with_the_queue_size() {
     let request = changes([SubscribeOptions::default()]);
-    let items = nodes(&request, 7, Duration::from_secs(1)).unwrap();
+    let items = nodes(&request, 7, Duration::from_secs(1), &[]).unwrap();
     let request_header = header();
     let Service::CreateMonitoredItemsRequest {
         request_header: carried,
@@ -213,7 +213,7 @@ fn opcua_change_of_state_item_is_created_in_reporting_mode_with_the_queue_size()
 #[test]
 fn opcua_monitored_items_discard_oldest_and_send_no_data_change_filter() {
     let request = changes([SubscribeOptions::default()]);
-    let items = nodes(&request, 1, Duration::from_secs(1)).unwrap();
+    let items = nodes(&request, 1, Duration::from_secs(1), &[]).unwrap();
     let parameters = &items.first().unwrap().requested_parameters;
     assert!(parameters.discard_oldest);
     assert_eq!(
@@ -224,15 +224,7 @@ fn opcua_monitored_items_discard_oldest_and_send_no_data_change_filter() {
 }
 
 #[test]
-fn opcua_monitoring_rejects_other_kinds_foreign_tags_and_exhausted_handles() {
-    for kind in [
-        SubscriptionKind::Cyclic(Duration::from_secs(1)),
-        SubscriptionKind::Event,
-    ] {
-        let request = builder(kind).tag(tag(1)).build().unwrap();
-        let error = nodes(&request, 1, Duration::from_secs(1)).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Unsupported(Operation::Subscribe));
-    }
+fn opcua_monitoring_rejects_foreign_tags_and_exhausted_handles() {
     let foreign = Tag::new(
         TagId::new("foreign").unwrap(),
         Arc::new(FixtureAddress::new("a", None)),
@@ -241,7 +233,7 @@ fn opcua_monitoring_rejects_other_kinds_foreign_tags_and_exhausted_handles() {
         .tag(foreign)
         .build()
         .unwrap();
-    let error = nodes(&request, 1, Duration::from_secs(1)).unwrap_err();
+    let error = nodes(&request, 1, Duration::from_secs(1), &[]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidAddress);
     assert_eq!(
         handle(usize::MAX).unwrap_err().kind(),
@@ -283,4 +275,75 @@ fn opcua_monitored_item_results_preserve_refusals_and_reject_invalid_replies() {
     }
     let error = accepted(response(0x4000_0000, None), 1).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::DeviceException);
+}
+
+#[test]
+fn opcua_event_tag_monitors_the_event_notifier_attribute_with_an_event_filter() {
+    let request = builder(SubscriptionKind::Event)
+        .tag_with_options(
+            tag(2),
+            SubscribeOptions::default()
+                .with_sampling_interval(Duration::from_millis(100))
+                .with_server_queue_size(7)
+                .with_event_field("Severity")
+                .unwrap()
+                .with_event_field("Message")
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let names = event::fields(&request, 100).unwrap();
+    let items = nodes(&request, 1, Duration::from_secs(1), &names).unwrap();
+    let item = items.first().unwrap();
+    assert_eq!(item.item_to_monitor.attribute_id, 12);
+    assert_eq!(item.item_to_monitor.node_id, NodeId::numeric(2, 2));
+    assert_eq!(
+        item.monitoring_mode,
+        MonitoringMode::MonitoringModeReporting
+    );
+    let parameters = &item.requested_parameters;
+    assert_eq!(parameters.sampling_interval.to_bits(), 0_f64.to_bits());
+    assert_eq!(parameters.queue_size, 7);
+    assert!(parameters.discard_oldest);
+    assert_eq!(
+        parameters.filter.type_id,
+        ExpandedNodeId::local(NodeId::numeric(0, 727))
+    );
+    let ExtensionBody::Known(filter) = &parameters.filter.body else {
+        panic!("missing event filter");
+    };
+    let Service::EventFilter {
+        select_clauses: Some(clauses),
+        where_clause,
+    } = filter.as_ref()
+    else {
+        panic!("expected BaseEventType selections")
+    };
+    assert_eq!(where_clause.elements.as_deref().unwrap_or_default(), []);
+    assert_eq!(clauses.len(), 2);
+    for (clause, field) in clauses.iter().zip(["Severity", "Message"]) {
+        assert_eq!(clause.type_definition_id, NodeId::numeric(0, 2041));
+        let name = clause.browse_path.as_ref().unwrap().first().unwrap();
+        assert_eq!(name.namespace_index, 0);
+        assert_eq!(name.name, crate::opcua::codec::UaString::new(field));
+        assert_eq!(clause.attribute_id, 13);
+    }
+}
+
+#[test]
+fn opcua_event_notifier_cannot_be_an_array_slice() {
+    let request = builder(SubscriptionKind::Event)
+        .tag(Tag::new(
+            TagId::new("events").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=2;s=source[1..2]|Severity=1").unwrap()),
+        ))
+        .build()
+        .unwrap();
+    let fields = event::fields(&request, 100).unwrap();
+    assert_eq!(
+        nodes(&request, 1, interval(&request), &fields)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidConfig
+    );
 }

@@ -33,6 +33,7 @@ mod connection;
 mod crypto;
 mod driver;
 mod endpoint;
+mod event;
 #[expect(
     dead_code,
     reason = "generated metadata and service constructors are consumed incrementally by S89–S92"

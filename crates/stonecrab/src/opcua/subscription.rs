@@ -1,4 +1,4 @@
-//! Plan change-of-state monitoring and validate the two setup responses.
+//! Plan data and event monitoring and validate the two setup responses.
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-SUB-CREATE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-SUB-MONITORED-ITEM
@@ -13,10 +13,8 @@ use crate::opcua::generated::monitoring_mode::MonitoringMode;
 use crate::opcua::generated::monitoring_parameters::MonitoringParameters;
 use crate::opcua::generated::request_header::RequestHeader;
 use crate::opcua::generated::timestamps_to_return::TimestampsToReturn;
-use crate::opcua::{read, service};
-use crate::{
-    ErrorKind, Operation, PlcError, Result, SubscribeOptions, SubscribeRequest, SubscriptionKind,
-};
+use crate::opcua::{event, read, service};
+use crate::{ErrorKind, PlcError, Result, SubscribeOptions, SubscribeRequest};
 
 /// Only explicit intervals compete. A slow tag alone may request more than a second.
 pub(super) fn interval(request: &SubscribeRequest) -> Duration {
@@ -90,13 +88,8 @@ pub(super) fn nodes(
     request: &SubscribeRequest,
     default_queue: u32,
     revised_interval: Duration,
+    selections: &[Vec<String>],
 ) -> Result<Vec<MonitoredItemCreateRequest>> {
-    if request.kind() != SubscriptionKind::ChangeOfState {
-        return Err(PlcError::new(
-            ErrorKind::Unsupported(Operation::Subscribe),
-            "OPC UA data change monitoring requires a change-of-state request",
-        ));
-    }
     request
         .items()
         .iter()
@@ -106,17 +99,32 @@ pub(super) fn nodes(
             let queue_size = options
                 .and_then(SubscribeOptions::server_queue_size)
                 .unwrap_or(default_queue);
-            let sampling = sampling_interval(options, queue_size, revised_interval);
+            let mut item_to_monitor = read::node(tag)?;
+            let (sampling, filter) = if let Some(names) = selections.get(index) {
+                if read::address(tag)?.index_range().is_some() {
+                    return Err(PlcError::new(
+                        ErrorKind::InvalidConfig,
+                        "an OPC UA EventNotifier cannot have an index range",
+                    ));
+                }
+                item_to_monitor.attribute_id = 12;
+                (Duration::ZERO, event::filter(names))
+            } else {
+                (
+                    sampling_interval(options, queue_size, revised_interval),
+                    ExtensionObject {
+                        type_id: ExpandedNodeId::local(NodeId::numeric(0, 0)),
+                        body: ExtensionBody::Null,
+                    },
+                )
+            };
             Ok(MonitoredItemCreateRequest {
-                item_to_monitor: read::node(tag)?,
+                item_to_monitor,
                 monitoring_mode: MonitoringMode::MonitoringModeReporting,
                 requested_parameters: MonitoringParameters {
                     client_handle: handle(index)?,
                     sampling_interval: sampling.as_secs_f64() * 1000.0,
-                    filter: ExtensionObject {
-                        type_id: ExpandedNodeId::local(NodeId::numeric(0, 0)),
-                        body: ExtensionBody::Null,
-                    },
+                    filter,
                     queue_size,
                     discard_oldest: true,
                 },

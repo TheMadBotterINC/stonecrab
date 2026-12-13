@@ -27,6 +27,7 @@ fn register(hub: &Hub, id: u32, handle: u32) -> Subscription {
         first_handle: handle,
         revised: interval,
         tags: vec![Some((TagId::new("counter").unwrap(), OpcuaDataType::DInt))],
+        reporting: crate::opcua::pump::Reporting::Changes,
         last: None,
         acknowledge: None,
     };

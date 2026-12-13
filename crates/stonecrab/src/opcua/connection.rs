@@ -296,25 +296,13 @@ impl OpcuaConnection {
     ) -> Result<crate::Subscription> {
         let started = self.clock.now();
         let result = async {
-            if request.kind() != crate::SubscriptionKind::ChangeOfState {
-                return Err(PlcError::new(
-                    ErrorKind::Unsupported(Operation::Subscribe),
-                    "OPC UA supports change-of-state subscriptions only",
-                ));
-            }
-            for tag in request.items() {
-                crate::opcua::read::node(tag)?;
-            }
             let default = Deadline::after(started, self.request_timeout)?;
             let deadline = request.deadline().map_or(default, |d| d.min(default));
             let cancel = request.cancel().cloned().unwrap_or_default();
+            let plan = crate::opcua::pump::plan(&self.config, request)?;
             let session = self.ready(deadline, &cancel).await?;
-            let subscribe = crate::opcua::pump::subscribe(
-                session,
-                Arc::clone(&self.clock),
-                &self.config,
-                request,
-            );
+            let subscribe =
+                crate::opcua::pump::start(session, Arc::clone(&self.clock), &self.config, plan);
             crate::opcua::channel::within(self.clock.as_ref(), deadline, &cancel, subscribe).await
         }
         .await;

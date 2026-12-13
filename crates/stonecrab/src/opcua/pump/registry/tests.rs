@@ -30,6 +30,7 @@ fn install(reservation: Reservation<'_>, id: u32) -> Result<Subscription> {
         revised: Duration::from_millis(100),
         first_handle: reservation.base.saturating_add(1),
         tags: vec![Some((TagId::new("value")?, OpcuaDataType::DInt))],
+        reporting: crate::opcua::pump::Reporting::Changes,
         last: None,
         acknowledge: None,
     };

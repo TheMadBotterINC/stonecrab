@@ -1,4 +1,4 @@
-//! Caller-driven native data changes. All subscriptions on a Session share
+//! Caller-driven native monitoring. All subscriptions on a Session share
 //! one bounded Publish exchange, including acknowledgement and renewal.
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-UNSUBSCRIBE
@@ -21,7 +21,7 @@ use super::generated::extension_object_definition::ExtensionObjectDefinition as 
 use super::generated::subscription_acknowledgement::SubscriptionAcknowledgement;
 use super::options::OpcuaOptions;
 use super::session::Session;
-use super::{OpcuaDataType, read, service, subscription};
+use super::{OpcuaDataType, event, read, service, subscription};
 use crate::subscription::Gate;
 use crate::{
     CancellationToken, Clock, ConnectionConfig, Deadline, ErrorKind, ItemError, Operation,
@@ -34,19 +34,25 @@ struct Stream {
     // A session allocates a contiguous range. Refused tags leave holes.
     first_handle: u32,
     tags: Vec<Option<(TagId, OpcuaDataType)>>,
+    reporting: Reporting,
     last: Option<u32>,
     acknowledge: Option<u32>,
 }
 
-pub(super) async fn subscribe(
-    session: Arc<Session>,
-    clock: Arc<dyn Clock>,
-    config: &ConnectionConfig,
+enum Reporting {
+    Changes,
+    Events(Vec<Vec<String>>),
+}
+
+/// Resolve addresses, limits and event selections before any reconnect or service call.
+pub(super) struct Plan {
     request: SubscribeRequest,
-) -> Result<Subscription> {
-    let default = Deadline::after(clock.now(), config.timeouts().request)?;
-    let deadline = request.deadline().map_or(default, |d| d.min(default));
-    let cancel = request.cancel().cloned().unwrap_or_default();
+    interval: Duration,
+    nodes: Vec<super::generated::monitored_item_create_request::MonitoredItemCreateRequest>,
+    reporting: Reporting,
+}
+
+pub(super) fn plan(config: &ConnectionConfig, request: SubscribeRequest) -> Result<Plan> {
     let limits = *config.limits();
     if request.items().len() > limits.max_items_per_request().get() {
         return Err(PlcError::new(
@@ -59,13 +65,68 @@ pub(super) async fn subscribe(
         .ok_or_else(|| PlcError::new(ErrorKind::InvalidConfig, "missing OPC UA options"))?;
     // Reject invalid requests before creating any server resource.
     let interval = subscription::interval(&request);
-    let mut nodes = subscription::nodes(&request, options.subscription_queue_size, interval)?;
+    let reporting = match request.kind() {
+        crate::SubscriptionKind::ChangeOfState => Reporting::Changes,
+        crate::SubscriptionKind::Event => {
+            Reporting::Events(event::fields(&request, limits.max_buffered_bytes().get())?)
+        }
+        crate::SubscriptionKind::Cyclic(_) => {
+            return Err(PlcError::new(
+                ErrorKind::Unsupported(Operation::Subscribe),
+                "cyclic subscriptions unavailable",
+            ));
+        }
+    };
+    let nodes = subscription::nodes(
+        &request,
+        options.subscription_queue_size,
+        interval,
+        match &reporting {
+            Reporting::Events(fields) => fields,
+            Reporting::Changes => &[],
+        },
+    )?;
     if limits.max_pending_requests().get() < 2 {
         return Err(PlcError::new(
             ErrorKind::ResourceLimit,
             "native Publish needs a second lane slot",
         ));
     }
+    Ok(Plan {
+        request,
+        interval,
+        nodes,
+        reporting,
+    })
+}
+
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+pub(super) async fn subscribe(
+    session: Arc<Session>,
+    clock: Arc<dyn Clock>,
+    config: &ConnectionConfig,
+    request: SubscribeRequest,
+) -> Result<Subscription> {
+    start(session, clock, config, plan(config, request)?).await
+}
+
+pub(super) async fn start(
+    session: Arc<Session>,
+    clock: Arc<dyn Clock>,
+    config: &ConnectionConfig,
+    plan: Plan,
+) -> Result<Subscription> {
+    let Plan {
+        request,
+        interval,
+        mut nodes,
+        reporting,
+    } = plan;
+    let limits = *config.limits();
+    let default = Deadline::after(clock.now(), config.timeouts().request)?;
+    let deadline = request.deadline().map_or(default, |d| d.min(default));
+    let cancel = request.cancel().cloned().unwrap_or_default();
     session.flush_deletes(deadline, &cancel).await?;
     let token = &session.authentication_token;
     let mut reservation =
@@ -96,7 +157,7 @@ pub(super) async fn subscribe(
     let (id, revised) = reply?;
     reservation.created(id)?;
     // Reuse the validated nodes. Only inherited sampling follows the revision.
-    if revised != interval {
+    if revised != interval && !matches!(reporting, Reporting::Events(_)) {
         for (node, tag) in nodes.iter_mut().zip(request.items()) {
             let settings = &mut node.requested_parameters;
             let sampling = subscription::sampling_interval(
@@ -150,6 +211,7 @@ pub(super) async fn subscribe(
         id,
         revised,
         tags,
+        reporting,
         first_handle: reservation.base.saturating_add(1),
         last: None,
         acknowledge: None,
@@ -196,6 +258,10 @@ pub(super) async fn subscribe(
 }
 
 impl Stream {
+    fn index(&self, handle: u32) -> Option<usize> {
+        usize::try_from(handle.checked_sub(self.first_handle)?).ok()
+    }
+
     async fn deliver(
         &mut self,
         reply: Service,
@@ -264,6 +330,32 @@ impl Stream {
                     fault
                 });
             }
+            if let Reporting::Events(selections) = &self.reporting {
+                let Service::EventNotificationList { events } = *body else {
+                    sender.record_native_loss(0, 0, 1);
+                    continue;
+                };
+                for entry in events.unwrap_or_default() {
+                    let target = self.index(entry.client_handle).and_then(|index| {
+                        let (tag, _) = self.tags.get(index)?.as_ref()?;
+                        Some((tag, selections.get(index)?))
+                    });
+                    let Some((tag, names)) = target else {
+                        sender.record_native_loss(0, 0, 1);
+                        continue;
+                    };
+                    sender
+                        .send(event::item(
+                            tag.clone(),
+                            names,
+                            entry.event_fields.unwrap_or_default(),
+                            sampled,
+                            &mut budget,
+                        ))
+                        .await?;
+                }
+                continue;
+            }
             let Service::DataChangeNotification {
                 monitored_items, ..
             } = *body
@@ -272,10 +364,8 @@ impl Stream {
                 continue;
             };
             for item in monitored_items.unwrap_or_default() {
-                let target = item
-                    .client_handle
-                    .checked_sub(self.first_handle)
-                    .and_then(|index| usize::try_from(index).ok())
+                let target = self
+                    .index(item.client_handle)
                     .and_then(|index| self.tags.get(index))
                     .and_then(Option::as_ref);
                 let Some((tag, data_type)) = target else {

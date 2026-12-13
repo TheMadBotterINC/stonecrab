@@ -24,6 +24,7 @@ fn stream() -> Stream {
             None,
             Some((TagId::new("third").unwrap(), OpcuaDataType::Null)),
         ],
+        reporting: Reporting::Changes,
         last: None,
         acknowledge: None,
     }
@@ -223,7 +224,7 @@ fn opcua_an_unknown_notification_type_is_counted_and_ignored() {
     let reply = publish(
         4,
         Some(vec![
-            object(916, ExtensionBody::Raw(UaByteString::new(vec![1, 2, 3]))),
+            object(9999, ExtensionBody::Raw(UaByteString::new(vec![1, 2, 3]))),
             object(
                 476,
                 ExtensionBody::Known(Box::new(Service::CloseSessionResponse {
@@ -375,4 +376,57 @@ fn opcua_status_changes_end_the_affected_subscription_with_a_typed_error() {
         assert_eq!(error.kind(), expected);
         assert_eq!(receiver.loss(), LossCounters::default());
     }
+}
+
+#[test]
+// covers: OPCUA-DIV-EVENT-OVERWRITE
+fn opcua_two_events_of_one_tag_in_one_publish_are_both_delivered() {
+    use crate::opcua::generated::event_field_list::EventFieldList;
+    let (sender, mut receiver) = pair();
+    let mut stream = stream();
+    stream.first_handle = 5;
+    stream.reporting = Reporting::Events(vec![
+        vec!["Severity".into()],
+        vec!["Time".into()],
+        vec!["Count".into()],
+    ]);
+    let sample = FakeClock::default().now();
+    let fields = |handle, value| EventFieldList {
+        client_handle: handle,
+        event_fields: Some(vec![Variant::scalar(Scalar::Int32(value))]),
+    };
+    let events = Service::EventNotificationList {
+        events: Some(vec![
+            fields(4, 11),
+            fields(5, 12),
+            fields(6, 13),
+            fields(5, 14),
+            fields(7, 15),
+            fields(8, 16),
+        ]),
+    };
+    let reply = publish(
+        3,
+        Some(vec![
+            change(vec![item(5, 99, None)]),
+            object(916, ExtensionBody::Known(Box::new(events))),
+        ]),
+    );
+    block_on(stream.deliver(reply, false, sample, &sender)).unwrap();
+    assert_eq!(stream.acknowledge, Some(3));
+    assert_eq!(receiver.loss().unknown_notifications, 4);
+    for (tag, field, value) in [
+        ("first", "Severity", 12),
+        ("first", "Severity", 14),
+        ("third", "Count", 15),
+    ] {
+        let event = block_on(receiver.recv()).unwrap().unwrap();
+        assert_eq!(event.tag().as_str(), tag);
+        assert_eq!(event.sampled_at(), sample);
+        let PlcValue::Struct(data) = event.outcome().as_ref().unwrap() else {
+            panic!("expected structured event");
+        };
+        assert_eq!(data.fields(), &[(field.to_owned(), PlcValue::I32(value))]);
+    }
+    assert!(poll_once(&mut receiver.recv()).is_pending());
 }
