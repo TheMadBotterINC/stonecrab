@@ -14,6 +14,7 @@ from unittest.mock import patch
 from asyncua import Client, ua
 from pymodbus import FramerType
 from pymodbus.client import AsyncModbusTcpClient
+from pymodbus.pdu import ExceptionResponse
 
 import server
 from plant import HZ, frame
@@ -108,15 +109,24 @@ class Wire(unittest.IsolatedAsyncioTestCase):
                 labels = ("CNC/Speed", "CNC/Status", "CNC/Load", "CNC/Count",
                           "Motor/Vibration", "Motor/Status", "Motor/Temperature", "Motor/Runtime")
                 nodes = [client.get_node(f"ns=2;s={label}") for label in labels]
-                self.assertEqual(await nodes[0].read_data_type_as_variant_type(), ua.VariantType.UInt16)
-                with self.assertRaises(ua.UaStatusCodeError):
-                    await nodes[0].write_value(1, ua.VariantType.UInt16)
-                self.assertTrue((await mb.write_register(0, 0)).isError())
+                # Require explicit device refusals. A timeout or type mismatch
+                # would not establish that the published values are read-only.
+                for node in nodes:
+                    self.assertEqual(await node.read_data_type_as_variant_type(), ua.VariantType.UInt16)
+                    with self.assertRaises(ua.uaerrors.BadUserAccessDenied):
+                        await node.write_value(1, ua.VariantType.UInt16)
+                blocks = ((mb, 0), (mb, 10), (mb, 20), (belt, 0))
+                for peer, offset in blocks:
+                    single = await peer.write_register(offset, 0)
+                    multiple = await peer.write_registers(offset, [0] * 5)
+                    for response in (single, multiple):
+                        self.assertIsInstance(response, ExceptionResponse)
+                        self.assertEqual(response.exception_code, ExceptionResponse.ILLEGAL_ADDRESS)
                 self.assertTrue((await mb.read_holding_registers(5)).isError())
                 phases = []
                 while phases != [0, 1, 0]:
                     flags = []
-                    for peer, offset in ((mb, 0), (mb, 10), (mb, 20), (belt, 0)):
+                    for peer, offset in blocks:
                         result = await peer.read_holding_registers(offset, count=5)
                         self.assertEqual(len(result.registers), 5)
                         flags.append(result.registers[1])
