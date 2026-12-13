@@ -59,6 +59,7 @@ pub(super) fn response(
     let mut budget = crate::opcua::value::MAX_VALUE_NODES;
     for (tag, data) in request.items().iter().zip(results) {
         response = response.item(item(
+            Operation::Read,
             tag.id().clone(),
             data,
             sampled,
@@ -140,7 +141,8 @@ pub(super) fn address(tag: &Tag) -> Result<&OpcuaAddress> {
     })
 }
 
-fn item(
+pub(super) fn item(
+    operation: Operation,
     tag: TagId,
     data: DataValue,
     sampled: Instant,
@@ -159,7 +161,7 @@ fn item(
         };
     let outcome = outcome.map_err(|error| {
         ItemError::new(error.with_diagnostics(crate::Diagnostics {
-            operation: Some(Operation::Read),
+            operation: Some(operation),
             connection_state: Some(crate::ConnectionState::Connected),
             category: Some(crate::FailureCategory::Protocol),
             ..crate::Diagnostics::default()
