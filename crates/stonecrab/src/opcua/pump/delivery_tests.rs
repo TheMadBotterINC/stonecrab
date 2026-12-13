@@ -17,6 +17,7 @@ use std::time::UNIX_EPOCH;
 fn stream() -> Stream {
     Stream {
         id: 9,
+        first_handle: 1,
         revised: Duration::from_millis(50),
         tags: vec![
             Some((TagId::new("first").unwrap(), OpcuaDataType::DInt)),
@@ -330,4 +331,48 @@ fn opcua_closing_a_backpressured_consumer_cancels_delivery_before_acknowledgemen
     drop(receiver);
     assert_eq!(block_on(pending).unwrap_err().kind(), ErrorKind::Cancelled);
     assert_eq!(stream.acknowledge, None);
+}
+
+#[test]
+fn opcua_handles_from_a_different_subscription_are_never_aliases() {
+    let (sender, mut receiver) = pair();
+    let mut stream = stream();
+    stream.first_handle = 5;
+    let reply = publish(
+        1,
+        Some(vec![change(vec![
+            item(1, 100, None),
+            item(5, 42, None),
+            item(8, 101, None),
+        ])]),
+    );
+    block_on(stream.deliver(reply, false, FakeClock::default().now(), &sender)).unwrap();
+    assert_eq!(receiver.loss().unknown_notifications, 2);
+    drop(sender);
+    let value = block_on(receiver.recv()).unwrap().unwrap();
+    assert_eq!(value.tag().as_str(), "first");
+    assert_eq!(value.outcome().as_ref().unwrap(), &PlcValue::I32(42));
+    assert!(block_on(receiver.recv()).unwrap().is_none());
+}
+
+#[test]
+fn opcua_status_changes_end_the_affected_subscription_with_a_typed_error() {
+    for (code, expected) in [
+        (0x800A_0000, ErrorKind::Timeout),
+        (0x8028_0000, ErrorKind::DeviceException),
+    ] {
+        let (sender, receiver) = pair();
+        let status = Service::StatusChangeNotification {
+            status: StatusCode(code),
+            diagnostic_info: crate::opcua::codec::DiagnosticInfo::default(),
+        };
+        let reply = publish(
+            1,
+            Some(vec![object(820, ExtensionBody::Known(Box::new(status)))]),
+        );
+        let error = block_on(stream().deliver(reply, false, FakeClock::default().now(), &sender))
+            .unwrap_err();
+        assert_eq!(error.kind(), expected);
+        assert_eq!(receiver.loss(), LossCounters::default());
+    }
 }

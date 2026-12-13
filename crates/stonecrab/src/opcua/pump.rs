@@ -24,7 +24,8 @@ use crate::{
 struct Stream {
     id: u32,
     revised: Duration,
-    // The client handle is one plus the position. A refused tag leaves a hole.
+    // A session allocates a contiguous range. Refused tags leave holes.
+    first_handle: u32,
     tags: Vec<Option<(TagId, OpcuaDataType)>>,
     last: Option<u32>,
     acknowledge: Option<u32>,
@@ -108,6 +109,7 @@ pub(super) async fn subscribe(
         id,
         revised,
         tags,
+        first_handle: 1,
         last: None,
         acknowledge: None,
     };
@@ -222,6 +224,14 @@ impl Stream {
                 sender.record_native_loss(0, 0, 1);
                 continue;
             };
+            if let Service::StatusChangeNotification { status, .. } = *body {
+                let fault = service::status_error(status);
+                return Err(if status.0 == 0x800A_0000 {
+                    PlcError::new(ErrorKind::Timeout, "subscription expired").with_source(fault)
+                } else {
+                    fault
+                });
+            }
             let Service::DataChangeNotification {
                 monitored_items, ..
             } = *body
@@ -232,7 +242,7 @@ impl Stream {
             for item in monitored_items.unwrap_or_default() {
                 let target = item
                     .client_handle
-                    .checked_sub(1)
+                    .checked_sub(self.first_handle)
                     .and_then(|index| usize::try_from(index).ok())
                     .and_then(|index| self.tags.get(index))
                     .and_then(Option::as_ref);
