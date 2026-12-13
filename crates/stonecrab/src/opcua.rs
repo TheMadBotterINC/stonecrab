@@ -78,6 +78,8 @@ mod options;
 #[cfg(test)]
 #[path = "../tests/support/opcua_pki.rs"]
 mod pki;
+#[cfg(all(test, feature = "testkit"))]
+mod pump;
 mod read;
 mod value;
 

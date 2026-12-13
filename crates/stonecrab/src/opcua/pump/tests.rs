@@ -1,0 +1,340 @@
+use super::*;
+use crate::opcua::responder::{Device, message, response_header, service_fault};
+use crate::opcua::{OpcuaAddress, OpcuaDriver};
+use crate::testkit::{FakeClock, FakeTransportFactory, Reaction, Script, Step, block_on_with};
+use crate::{Driver, PlcValue, QueuePolicy, ResourceLimits, SubscriptionKind, Tag};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const URI: &str = "opcua://fake:4840/path?security-policy=NONE";
+
+struct Rig {
+    session: Arc<Session>,
+    config: ConnectionConfig,
+    clock: FakeClock,
+    calls: Arc<AtomicUsize>,
+}
+
+impl Rig {
+    fn new(mut handler: impl FnMut(Service) -> Reaction + Send + 'static) -> Self {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let clock = FakeClock::default();
+        let factory = FakeTransportFactory::new(clock.clone());
+        let mut base = Device::default().reactor();
+        let mut seq = 43_u32;
+        factory.push_script(Script::strict(vec![Step::react(move |wire| {
+            if !wire.starts_with(b"MSG") {
+                return base(wire);
+            }
+            let request = service::decode_service(wire.get(24..).unwrap()).unwrap();
+            if matches!(
+                request,
+                Service::CreateSessionRequest { .. } | Service::ActivateSessionRequest { .. }
+            ) {
+                return base(wire);
+            }
+            let id = u32::from_le_bytes(wire.get(20..24).unwrap().try_into().unwrap());
+            seen.fetch_add(1, Ordering::Relaxed);
+            seq = seq.checked_add(1).unwrap();
+            match handler(request) {
+                Reaction::Reply(body) => Reaction::Reply(message(seq, id, 17, 29, &body)),
+                other @ (Reaction::Silence | Reaction::Close | Reaction::ReplyThenClose(_)) => {
+                    other
+                }
+            }
+        })]));
+        let driver = OpcuaDriver::new()
+            .with_clock(Arc::new(clock.clone()))
+            .with_transport_factory(Arc::new(factory));
+        let config = driver.parse_config(URI).unwrap();
+        let session = block_on_with(
+            &clock,
+            driver.open_session(
+                &config,
+                Deadline::after(clock.now(), Duration::from_secs(1)).unwrap(),
+                &CancellationToken::new(),
+            ),
+        )
+        .unwrap();
+        Self {
+            session: Arc::new(session),
+            config,
+            clock,
+            calls,
+        }
+    }
+
+    fn start(&self, request: SubscribeRequest) -> Result<Subscription> {
+        block_on_with(
+            &self.clock,
+            subscribe(
+                Arc::clone(&self.session),
+                Arc::new(self.clock.clone()),
+                &self.config,
+                request,
+            ),
+        )
+    }
+}
+
+fn builder(count: usize) -> crate::SubscribeRequestBuilder {
+    let mut builder = SubscribeRequest::builder(
+        ResourceLimits::builder().build().unwrap(),
+        SubscriptionKind::ChangeOfState,
+        QueuePolicy::Backpressure,
+    );
+    for i in 0..count {
+        builder = builder.tag(Tag::new(
+            TagId::new(&format!("tag{i}")).unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;i=42;UDINT").unwrap()),
+        ));
+    }
+    builder
+}
+
+fn request(count: usize) -> SubscribeRequest {
+    builder(count).build().unwrap()
+}
+
+// Independent little-endian bodies exercise admission, correlation and decoding.
+fn create(handle: u32, interval: f64) -> Reaction {
+    Reaction::Reply(
+        [
+            vec![1, 0, 0x16, 3],
+            response_header(handle, 0),
+            9_u32.to_le_bytes().to_vec(),
+            interval.to_le_bytes().to_vec(),
+            12000_u32.to_le_bytes().to_vec(),
+            5_u32.to_le_bytes().to_vec(),
+        ]
+        .concat(),
+    )
+}
+
+fn monitored(handle: u32, statuses: &[u32]) -> Reaction {
+    let mut body = [
+        vec![1, 0, 0xf2, 2],
+        response_header(handle, 0),
+        i32::try_from(statuses.len())
+            .unwrap()
+            .to_le_bytes()
+            .to_vec(),
+    ]
+    .concat();
+    for &status in statuses {
+        body.extend(status.to_le_bytes());
+        body.extend(17_u32.to_le_bytes());
+        body.extend(50_f64.to_le_bytes());
+        body.extend(1_u32.to_le_bytes());
+        body.extend([0; 3]);
+    }
+    body.extend((-1_i32).to_le_bytes());
+    Reaction::Reply(body)
+}
+
+fn publish(handle: u32) -> Reaction {
+    // Advertise sequences 3 and 4, deliver only 4, for the second client handle.
+    let mut body = [vec![1, 0, 0x3d, 3], response_header(handle, 0)].concat();
+    for value in [9_u32, 2, 3, 4] {
+        body.extend(value.to_le_bytes());
+    }
+    body.push(0);
+    body.extend(4_u32.to_le_bytes());
+    body.extend(12_i64.to_le_bytes());
+    body.extend(1_i32.to_le_bytes());
+    body.extend([1, 0, 0x2b, 3, 1]);
+    body.extend(18_i32.to_le_bytes());
+    body.extend(1_i32.to_le_bytes());
+    body.extend(2_u32.to_le_bytes());
+    body.extend([1, 7]);
+    body.extend(42_u32.to_le_bytes());
+    body.extend((-1_i32).to_le_bytes());
+    body.extend(0_i32.to_le_bytes());
+    body.extend((-1_i32).to_le_bytes());
+    Reaction::Reply(body)
+}
+
+#[test]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the scripted peer rejects all other generated services"
+)]
+fn opcua_only_received_sequence_numbers_are_acknowledged() {
+    let rig = Rig::new(|service| match service {
+        Service::CreateSubscriptionRequest { request_header, .. } => {
+            create(request_header.request_handle, 50.0)
+        }
+        Service::CreateMonitoredItemsRequest {
+            request_header,
+            items_to_create,
+            ..
+        } => {
+            let nodes = items_to_create.unwrap();
+            assert_eq!(nodes.len(), 2);
+            for node in nodes {
+                assert_eq!(
+                    node.requested_parameters.sampling_interval.to_bits(),
+                    50_f64.to_bits()
+                );
+            }
+            monitored(request_header.request_handle, &[0x8034_0000, 0])
+        }
+        Service::PublishRequest {
+            request_header,
+            subscription_acknowledgements,
+        } => {
+            assert_eq!(request_header.timeout_hint, 500);
+            if let Some(acks) = subscription_acknowledgements {
+                assert_eq!(
+                    acks,
+                    vec![SubscriptionAcknowledgement {
+                        subscription_id: 9,
+                        sequence_number: 4
+                    }]
+                );
+                Reaction::Close
+            } else {
+                publish(request_header.request_handle)
+            }
+        }
+        _ => panic!("unexpected service"),
+    });
+    let mut stream = rig.start(request(2)).unwrap();
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 2);
+    let refused = stream.refused().get(&TagId::new("tag0").unwrap()).unwrap();
+    assert_eq!(refused.kind(), ErrorKind::NotFound);
+    assert_eq!(refused.status().unwrap().code(), 0x8034_0000);
+    let item = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+    assert_eq!(item.tag().as_str(), "tag1");
+    assert_eq!(item.outcome().as_ref().unwrap(), &PlcValue::U32(42));
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+    assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+    assert_eq!(stream.end_reason(), Some(ErrorKind::Disconnected));
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 4);
+}
+
+#[test]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the scripted peer rejects all other generated services"
+)]
+fn opcua_all_refused_monitored_items_do_not_start_publish() {
+    let rig = Rig::new(|service| match service {
+        Service::CreateSubscriptionRequest { request_header, .. } => {
+            create(request_header.request_handle, 1000.0)
+        }
+        Service::CreateMonitoredItemsRequest { request_header, .. } => {
+            monitored(request_header.request_handle, &[0x801F_0000])
+        }
+        _ => panic!("no accepted items"),
+    });
+    let mut stream = rig.start(request(1)).unwrap();
+    assert_eq!(stream.refused().len(), 1);
+    assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+    assert_eq!(stream.end_reason(), None);
+}
+
+#[test]
+fn opcua_subscription_setup_honors_configuration_limits_and_device_failure() {
+    let mut rig = Rig::new(|service| {
+        let Service::CreateSubscriptionRequest { request_header, .. } = service else {
+            panic!("setup stopped")
+        };
+        Reaction::Reply(service_fault(request_header.request_handle, 0x8001_0000))
+    });
+    assert_eq!(
+        rig.start(request(1)).unwrap_err().kind(),
+        ErrorKind::DeviceException
+    );
+    rig.config = ConnectionConfig::builder("opcua", rig.config.endpoint().clone())
+        .limits(
+            ResourceLimits::builder()
+                .max_items_per_request(1)
+                .build()
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    assert_eq!(
+        rig.start(request(2)).unwrap_err().kind(),
+        ErrorKind::ResourceLimit
+    );
+    assert_eq!(
+        rig.start(request(1)).unwrap_err().kind(),
+        ErrorKind::InvalidConfig
+    );
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn opcua_publish_setup_respects_caller_deadline_and_cancellation_before_create() {
+    let rig = Rig::new(|_| panic!("no service admitted"));
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let request = builder(1).cancel(cancel).build().unwrap();
+    assert_eq!(rig.start(request).unwrap_err().kind(), ErrorKind::Cancelled);
+    let early = Deadline::after(rig.clock.now(), Duration::from_millis(2)).unwrap();
+    rig.clock.advance(Duration::from_millis(3));
+    let request = builder(1).deadline(early).build().unwrap();
+    assert_eq!(rig.start(request).unwrap_err().kind(), ErrorKind::Timeout);
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the scripted peer rejects all other generated services"
+)]
+fn opcua_a_revised_interval_preserves_explicit_and_fastest_sampling() {
+    let rig = Rig::new(|service| match service {
+        Service::CreateSubscriptionRequest {
+            request_header,
+            requested_publishing_interval,
+            ..
+        } => {
+            assert_eq!(requested_publishing_interval.to_bits(), 100_f64.to_bits());
+            create(request_header.request_handle, 50.0)
+        }
+        Service::CreateMonitoredItemsRequest {
+            request_header,
+            items_to_create,
+            ..
+        } => {
+            let intervals: Vec<_> = items_to_create
+                .unwrap()
+                .into_iter()
+                .map(|node| node.requested_parameters.sampling_interval.to_bits())
+                .collect();
+            assert_eq!(
+                intervals,
+                [50_f64.to_bits(), 100_f64.to_bits(), 0_f64.to_bits()]
+            );
+            Reaction::Reply(service_fault(request_header.request_handle, 0x8001_0000))
+        }
+        _ => panic!("no publish after a setup failure"),
+    });
+    let mut request = builder(1);
+    for (name, options) in [
+        (
+            "explicit",
+            crate::SubscribeOptions::default().with_sampling_interval(Duration::from_millis(100)),
+        ),
+        (
+            "fastest",
+            crate::SubscribeOptions::default().with_server_queue_size(2),
+        ),
+    ] {
+        request = request.tag_with_options(
+            Tag::new(
+                TagId::new(name).unwrap(),
+                Arc::new(OpcuaAddress::parse("ns=1;i=43").unwrap()),
+            ),
+            options,
+        );
+    }
+    assert_eq!(
+        rig.start(request.build().unwrap()).unwrap_err().kind(),
+        ErrorKind::DeviceException
+    );
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 2);
+}

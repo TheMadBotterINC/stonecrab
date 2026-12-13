@@ -72,6 +72,20 @@ fn handle(index: usize) -> Result<u32> {
 
 /// Inherit the revised publishing interval unless a multi-value server queue
 /// needs the fastest sampling. An explicit sampling interval always wins.
+pub(super) fn sampling_interval(
+    options: Option<&SubscribeOptions>,
+    queue_size: u32,
+    revised_interval: Duration,
+) -> Duration {
+    options
+        .and_then(SubscribeOptions::sampling_interval)
+        .unwrap_or(if queue_size > 1 {
+            Duration::ZERO
+        } else {
+            revised_interval
+        })
+}
+
 pub(super) fn nodes(
     request: &SubscribeRequest,
     default_queue: u32,
@@ -92,13 +106,7 @@ pub(super) fn nodes(
             let queue_size = options
                 .and_then(SubscribeOptions::server_queue_size)
                 .unwrap_or(default_queue);
-            let sampling = options
-                .and_then(SubscribeOptions::sampling_interval)
-                .unwrap_or(if queue_size > 1 {
-                    Duration::ZERO
-                } else {
-                    revised_interval
-                });
+            let sampling = sampling_interval(options, queue_size, revised_interval);
             Ok(MonitoredItemCreateRequest {
                 item_to_monitor: read::node(tag)?,
                 monitoring_mode: MonitoringMode::MonitoringModeReporting,

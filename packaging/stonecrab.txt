@@ -171,6 +171,9 @@ src/opcua/lane/tests.rs
 src/opcua/lane.rs
 src/opcua/lifecycle_tests.rs
 src/opcua/options.rs
+src/opcua/pump/delivery_tests.rs
+src/opcua/pump/tests.rs
+src/opcua/pump.rs
 src/opcua/read/tests.rs
 src/opcua/read.rs
 src/opcua/secure_tests.rs
