@@ -206,6 +206,19 @@ The Modbus options enable the hand codec's domain of decision 8: `ModbusTcpADU`,
 `ModbusDataType` as parameter types. The write and file record cases the hand codec gained in
 S45 and S50 stay disabled (the ADR-0019 addendum of 2026-10-29).
 
+### Limits on arrays of complex types
+
+The optional `[array_limits]` table maps a complex element type to a
+positive `u32` count. The generator rejects entries that match no enabled
+array. The parser checks both the available bytes and the configured count
+before creating the element vector. Serialization is unchanged. The generated
+manifest records the configured limits.
+
+For OPC UA, `StructureField = 1024` limits the fields in a received
+`StructureDefinition` to the capacity of `PlcStruct`. The service tests
+round-trip a definition at the limit and verify that an oversized count
+fails before the parser consumes the first field.
+
 ### External types and the recursion budget
 
 `depth = "<Rust path>"` names a small `Copy` type, the recursion budget (ADR-0034 decision 3),
@@ -303,6 +316,7 @@ fixtures" below); the first protocol that uses it adds its own vectors (ADR-0019
 | Case named as a type: `[simple Case('391') f]`, also as an array element | yes | a struct of its own, `parse` takes the parent's parameters; the discriminator literal is checked; the parent must read nothing before its switch | S79 fixtures |
 | Literal type arguments: integers (`-1` included) and `true`/`false` | yes | for integer and `bit` parameters | S79 fixtures |
 | Options: `depth` and `[external]` | n/a | the budget argument and the fixed external signature (above); pinned literal arguments | S79 fixtures |
+| `[array_limits]` option | n/a | count limits for arrays of complex types | OPC UA (`StructureField`) |
 | Data type: `bit` | yes | in a one-byte run and as a parameter; not alone (the `BOOL` case) | Modbus (`errorFlag`, `response`) |
 | Data type: `byte` | yes | yes | Modbus |
 | Data type: `int` | yes | 8, 16, 32 and 64 bits | Modbus (`DataItem`) |
