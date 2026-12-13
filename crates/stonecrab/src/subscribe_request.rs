@@ -1,8 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use crate::{CancellationToken, Deadline, ErrorKind, PlcError, ResourceLimits, Result, Tag, TagId};
+use crate::{
+    CancellationToken, Deadline, ErrorKind, PlcError, PlcStruct, ResourceLimits, Result, Tag, TagId,
+};
 
 /// What makes a subscription deliver an event: the upstream subscription types.
 ///
@@ -11,10 +13,9 @@ use crate::{CancellationToken, Deadline, ErrorKind, PlcError, ResourceLimits, Re
 ///
 /// # Compatibility: docs/parity/core.md#CORE-SUBSCRIPTION
 /// Corresponds to the upstream `PlcSubscriptionType` (`CYCLIC`, `CHANGE_OF_STATE`,
-/// `EVENT`). Upstream sets the type per tag; Stonecrab sets it per request. The optional
-/// minimum interval of an upstream change-of-state tag has no counterpart: the polling
-/// helper upstream ignores it, and a polling driver discloses the interval it uses through
-/// [`Subscription::interval`](crate::Subscription::interval).
+/// `EVENT`). Upstream sets the type per tag. Stonecrab sets it per request. Native
+/// drivers can take a per-tag sampling interval through [`SubscribeOptions`]. Polling
+/// drivers disclose their interval through [`Subscription::interval`](crate::Subscription::interval).
 ///
 /// # Examples
 /// ```
@@ -74,6 +75,105 @@ pub enum QueuePolicy {
     DropOldest,
 }
 
+/// Native monitoring parameters for a single tag.
+///
+/// All parameters start unspecified. Attach them with
+/// [`SubscribeRequestBuilder::tag_with_options`]. A driver must reject unsupported
+/// options. A supporting server may revise requested values. Polling drivers return
+/// [`ErrorKind::Unsupported`] for [`Operation::Subscribe`](crate::Operation::Subscribe)
+/// if any tag has explicit parameters.
+///
+/// # Examples
+/// ```
+/// use std::time::Duration;
+/// use stonecrab::SubscribeOptions;
+/// let changes = SubscribeOptions::default()
+///     .with_sampling_interval(Duration::from_millis(25))
+///     .with_server_queue_size(8);
+/// assert_eq!(changes.server_queue_size(), Some(8));
+/// let event = SubscribeOptions::default()
+///     .with_event_field("Time")?
+///     .with_event_field("Message")?;
+/// assert_eq!(event.event_fields(), ["Time", "Message"]);
+/// # Ok::<(), stonecrab::PlcError>(())
+/// ```
+///
+/// # Compatibility: docs/parity/core.md#CORE-SUBSCRIPTION
+/// Carries a tag's sampling interval and ordered event field selection.
+/// An explicit server queue size is a per-tag override of the driver's default.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct SubscribeOptions {
+    sampling_interval: Option<Duration>,
+    server_queue_size: Option<u32>,
+    event_fields: Vec<String>,
+}
+
+impl SubscribeOptions {
+    /// Set or replace the sampling interval. Zero requests the fastest supported
+    /// sampling. The cyclic delivery interval remains separate and must be positive.
+    #[must_use = "retain the updated options"]
+    pub const fn with_sampling_interval(mut self, interval: Duration) -> Self {
+        self.sampling_interval = Some(interval);
+        self
+    }
+
+    /// Set or replace the server's queue depth. Zero is an explicit request with
+    /// protocol-specific meaning. This never enlarges the local [`QueuePolicy`] budget.
+    #[must_use = "retain the updated options"]
+    pub const fn with_server_queue_size(mut self, size: u32) -> Self {
+        self.server_queue_size = Some(size);
+        self
+    }
+
+    /// Append a field to the ordered selection for [`SubscriptionKind::Event`].
+    /// Names are case-sensitive and validated before copying.
+    ///
+    /// # Errors
+    /// Returns [`ErrorKind::InvalidConfig`] for empty or duplicate names, control
+    /// characters or edge whitespace. Returns [`ErrorKind::ResourceLimit`] beyond
+    /// [`TagId::MAX_BYTES`] UTF-8 bytes per name or [`PlcStruct::MAX_FIELDS`] fields.
+    #[must_use = "check the field and retain the updated options"]
+    pub fn with_event_field(mut self, name: &str) -> Result<Self> {
+        if self.event_fields.len() >= PlcStruct::MAX_FIELDS || name.len() > TagId::MAX_BYTES {
+            return Err(PlcError::new(
+                ErrorKind::ResourceLimit,
+                "subscription event field count or name exceeds its budget",
+            ));
+        }
+        if name.is_empty()
+            || name.trim() != name
+            || name.chars().any(char::is_control)
+            || self.event_fields.iter().any(|field| field == name)
+        {
+            return Err(PlcError::new(
+                ErrorKind::InvalidConfig,
+                "invalid or duplicate subscription event field name",
+            ));
+        }
+        self.event_fields.push(name.to_owned());
+        Ok(self)
+    }
+
+    /// Requested sampling interval, or `None` to use the driver's default.
+    #[must_use]
+    pub const fn sampling_interval(&self) -> Option<Duration> {
+        self.sampling_interval
+    }
+
+    /// Requested server queue size, independent of the local event queue.
+    #[must_use]
+    pub const fn server_queue_size(&self) -> Option<u32> {
+        self.server_queue_size
+    }
+
+    /// Explicit field names in delivery order. An empty slice leaves selection to the driver.
+    #[must_use]
+    pub fn event_fields(&self) -> &[String] {
+        &self.event_fields
+    }
+}
+
 /// Immutable bounded subscription request, validated without performing I/O.
 ///
 /// The deadline and the cancellation token bound the
@@ -94,6 +194,7 @@ pub enum QueuePolicy {
 #[non_exhaustive]
 pub struct SubscribeRequest {
     items: Vec<Tag>,
+    options: BTreeMap<TagId, SubscribeOptions>,
     kind: SubscriptionKind,
     queue: QueuePolicy,
     deadline: Option<Deadline>,
@@ -126,6 +227,8 @@ impl SubscribeRequest {
         SubscribeRequestBuilder {
             items: Vec::new(),
             identifiers: BTreeSet::new(),
+            options: BTreeMap::new(),
+            remaining_field_bytes: limits.max_buffered_bytes().get(),
             max_items: limits.max_items_per_request(),
             max_queued: limits.max_queued_events(),
             kind,
@@ -140,6 +243,19 @@ impl SubscribeRequest {
     #[must_use]
     pub fn items(&self) -> &[Tag] {
         &self.items
+    }
+
+    /// Explicit native parameters for this tag. Absent for unknown tags and tags
+    /// with default options.
+    #[must_use]
+    pub fn options(&self, id: &TagId) -> Option<&SubscribeOptions> {
+        self.options.get(id)
+    }
+
+    /// Whether a driver must handle native parameters on at least one tag.
+    #[must_use]
+    pub fn has_native_options(&self) -> bool {
+        !self.options.is_empty()
     }
 
     /// What makes the subscription deliver an event.
@@ -182,6 +298,8 @@ impl SubscribeRequest {
 pub struct SubscribeRequestBuilder {
     items: Vec<Tag>,
     identifiers: BTreeSet<TagId>,
+    options: BTreeMap<TagId, SubscribeOptions>,
+    remaining_field_bytes: usize,
     max_items: NonZeroUsize,
     max_queued: NonZeroUsize,
     kind: SubscriptionKind,
@@ -194,7 +312,18 @@ pub struct SubscribeRequestBuilder {
 impl SubscribeRequestBuilder {
     /// Add one tag in caller order, rejecting overflow and duplicate identity.
     #[must_use = "builder changes must be retained"]
-    pub fn tag(mut self, tag: Tag) -> Self {
+    pub fn tag(self, tag: Tag) -> Self {
+        self.tag_with_options(tag, SubscribeOptions::default())
+    }
+
+    /// Add one tag with native monitoring parameters, keeping [`SubscribeRequest::items`]
+    /// in caller order. Default options are equivalent to [`Self::tag`].
+    ///
+    /// Only [`SubscriptionKind::Event`] accepts event fields. The total number of
+    /// UTF-8 bytes in all explicit field names must fit [`ResourceLimits::max_buffered_bytes`].
+    /// As with [`Self::tag`], the first error is returned by [`Self::build`].
+    #[must_use = "builder changes must be retained"]
+    pub fn tag_with_options(mut self, tag: Tag, options: SubscribeOptions) -> Self {
         if self.error.is_some() {
             return self;
         }
@@ -208,7 +337,29 @@ impl SubscribeRequestBuilder {
                 ErrorKind::InvalidConfig,
                 "duplicate tag identifier in subscribe request",
             ));
+        } else if !options.event_fields.is_empty() && self.kind != SubscriptionKind::Event {
+            self.error = Some(PlcError::new(
+                ErrorKind::InvalidConfig,
+                "event fields require an event subscription",
+            ));
         } else {
+            if options != SubscribeOptions::default() {
+                let Some(remaining) = options
+                    .event_fields
+                    .iter()
+                    .try_fold(self.remaining_field_bytes, |left, field| {
+                        left.checked_sub(field.len())
+                    })
+                else {
+                    self.error = Some(PlcError::new(
+                        ErrorKind::ResourceLimit,
+                        "subscription event fields exceed max_buffered_bytes",
+                    ));
+                    return self;
+                };
+                self.remaining_field_bytes = remaining;
+                self.options.insert(tag.id().clone(), options);
+            }
             self.items.push(tag);
         }
         self
@@ -235,8 +386,9 @@ impl SubscribeRequestBuilder {
     /// Finish validation and retain original order without performing I/O.
     ///
     /// # Errors
-    /// Returns [`ErrorKind::InvalidConfig`] for an empty request, duplicate identifiers or
-    /// a zero cyclic interval, and [`ErrorKind::ResourceLimit`] for an exceeded item budget
+    /// Returns [`ErrorKind::InvalidConfig`] for an empty request, duplicate identifiers,
+    /// event fields on a non-event request or a zero cyclic interval. Returns
+    /// [`ErrorKind::ResourceLimit`] for an exceeded item or event field byte budget
     /// or a coalescing request with more tags than the queue holds.
     #[must_use = "subscribe request validation must be checked"]
     pub fn build(self) -> Result<SubscribeRequest> {
@@ -263,6 +415,7 @@ impl SubscribeRequestBuilder {
         }
         Ok(SubscribeRequest {
             items: self.items,
+            options: self.options,
             kind: self.kind,
             queue: self.queue,
             deadline: self.deadline,

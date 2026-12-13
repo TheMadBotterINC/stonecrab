@@ -1,8 +1,8 @@
 //! Polling subscriptions: the producer that a driver without a native subscription hands
 //! its [`Subscription`] (ADR-0020, addendum S55).
 //!
-//! A driver makes a [`Plan`] from the request before any I/O: an event subscription is
-//! refused, and the read every tick performs is built against the connection's own limits
+//! A driver makes a [`Plan`] from the request before any I/O. A plan refuses event
+//! subscriptions and native parameters. It builds the read against the connection's own limits
 //! so the driver can check its addresses. [`Plan::start`] makes the bounded queue and the
 //! producer, which the subscription drives from `recv` (no task is spawned: the core has no
 //! executor, `CODING_STANDARDS` 8.1). Each tick reads every tag through the driver's own
@@ -98,8 +98,8 @@ impl Plan {
     /// outcome and then each change.
     ///
     /// # Errors
-    /// [`ErrorKind::Unsupported`] for [`Operation::Subscribe`] when the request is an event
-    /// subscription, which only a device can raise, or a change-of-state subscription on a
+    /// [`ErrorKind::Unsupported`] for [`Operation::Subscribe`] when the request has native
+    /// parameters, is an event subscription, or is a change-of-state subscription on a
     /// clock whose sleeps resolve at once (the simulator's `RealtimeClock`): with no change
     /// to deliver, its producer would read again at every poll and wake itself without end.
     /// Then what [`ReadRequestBuilder::build`] refuses for the tags under `limits`.
@@ -108,6 +108,12 @@ impl Plan {
         limits: ResourceLimits,
         clock: &dyn Clock,
     ) -> Result<Self> {
+        if request.has_native_options() {
+            return Err(PlcError::new(
+                ErrorKind::Unsupported(Operation::Subscribe),
+                "polling cannot honor native monitoring parameters",
+            ));
+        }
         let (interval, changes_only) = match request.kind() {
             SubscriptionKind::Cyclic(interval) => (interval, false),
             SubscriptionKind::ChangeOfState => (CHANGE_OF_STATE_INTERVAL, true),
