@@ -243,7 +243,7 @@ fn text(value: UaString) -> Result<Option<String>> {
         .transpose()
 }
 
-fn temporal(value: PlcValue, target: OpcuaDataType) -> Result<PlcValue> {
+pub(super) fn temporal(value: PlcValue, target: OpcuaDataType) -> Result<PlcValue> {
     if matches!(
         value,
         PlcValue::Null

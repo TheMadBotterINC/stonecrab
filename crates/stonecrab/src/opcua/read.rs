@@ -59,22 +59,30 @@ pub(super) async fn response(
     let mut items = Vec::with_capacity(results.len());
     let mut budget = crate::opcua::value::MAX_VALUE_NODES;
     for (tag, data) in request.items().iter().zip(results) {
+        let target = address(tag)?.data_type();
         let result = if let Some((encoding, bytes)) = super::structure::binary(&data) {
             let variable = node(tag)?.node_id;
-            let outcome = resolver.read(&variable, encoding, bytes, &mut budget).await;
+            let mut remaining = budget;
+            let outcome = resolver
+                .read(&variable, encoding, bytes, &mut remaining)
+                .await;
             match outcome {
                 Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::Timeout
-                            | ErrorKind::Cancelled
-                            | ErrorKind::Disconnected
-                            | ErrorKind::Backpressure
-                    ) =>
+                    if resolver.session.lane.is_failed()
+                        || matches!(
+                            error.kind(),
+                            ErrorKind::Timeout
+                                | ErrorKind::Cancelled
+                                | ErrorKind::Disconnected
+                                | ErrorKind::Backpressure
+                        ) =>
                 {
                     return Err(error);
                 }
                 outcome => {
+                    let outcome = outcome
+                        .and_then(|value| super::value::temporal(value, target))
+                        .inspect(|_| budget = remaining);
                     with_metadata(Operation::Read, tag.id().clone(), &data, sampled, outcome)
                 }
             }
@@ -84,7 +92,7 @@ pub(super) async fn response(
                 tag.id().clone(),
                 data,
                 sampled,
-                address(tag)?.data_type(),
+                target,
                 &mut budget,
             )
         };

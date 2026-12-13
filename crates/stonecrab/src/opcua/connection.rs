@@ -502,8 +502,14 @@ impl OpcuaConnection {
                     deadline,
                     cancel: &cancel,
                 };
-                crate::opcua::read::response(resolver, request, reply, started, self.clock.now())
-                    .await
+                self.while_open(crate::opcua::read::response(
+                    resolver,
+                    request,
+                    reply,
+                    started,
+                    self.clock.now(),
+                ))
+                .await
             }
             Err(error) => Err(error),
         };
@@ -521,8 +527,7 @@ impl OpcuaConnection {
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<Service> {
-        let mut stopped = pin!(self.operations_stopped.cancelled());
-        let mut exchange = session.lane.exchange(
+        let exchange = session.lane.exchange(
             &session.authentication_token,
             631,
             |header| Service::ReadRequest {
@@ -534,14 +539,19 @@ impl OpcuaConnection {
             Some(deadline),
             cancel,
         );
+        self.while_open(exchange).await
+    }
+
+    // The initial exchange and the metadata exchanges have the same close
+    // semantics. Only the former is eligible for the configured read retry.
+    async fn while_open<T>(&self, operation: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut stopped = pin!(self.operations_stopped.cancelled());
+        let mut operation = pin!(operation);
         poll_fn(|cx| {
             if stopped.as_mut().poll(cx).is_ready() {
-                return std::task::Poll::Ready(Err(PlcError::new(
-                    ErrorKind::Disconnected,
-                    "OPC UA connection is closing",
-                )));
+                return std::task::Poll::Ready(Err(stopped_error()));
             }
-            exchange.as_mut().poll(cx)
+            operation.as_mut().poll(cx)
         })
         .await
     }

@@ -6,7 +6,7 @@ use crate::opcua::generated::browse_result::BrowseResult;
 use crate::opcua::generated::node_class::NodeClass;
 use crate::opcua::generated::reference_description::ReferenceDescription;
 use crate::opcua::generated::response_header::ResponseHeader;
-use crate::opcua::responder::{Device, message, response_header};
+use crate::opcua::responder::{Device, close_response, message, read_results, response_header};
 use crate::opcua::service::{decode_service, encode_service};
 use crate::opcua::{OpcuaAddress, OpcuaDriver};
 use crate::testkit::{FakeClock, FakeTransportFactory, Reaction, Script, Step, block_on_with};
@@ -79,6 +79,8 @@ fn expected(value: u32) -> PlcValue {
 enum Reply {
     Read(u32, u32, Vec<DataValue>),
     Link(u32, u32, Option<u32>),
+    BadSequence,
+    Close,
     Timeout,
 }
 
@@ -160,6 +162,11 @@ impl Reply {
                     },
                 )
             }
+            Self::BadSequence => return Some(read_results(handle, &[])),
+            Self::Close => {
+                assert!(matches!(request, Service::CloseSessionRequest { .. }));
+                return Some(close_response(handle, 0));
+            }
             Self::Timeout => return None,
         };
         Some(encode_service(code, &answer, 65535).unwrap().to_vec())
@@ -200,6 +207,9 @@ impl Peer {
                 .expect("unexpected metadata request");
             if matches!(reply, Reply::Read(_, 23, _)) {
                 server_clock.advance(std::time::Duration::from_millis(1));
+            }
+            if matches!(reply, Reply::BadSequence) {
+                sequence = 1000;
             }
             match reply.respond(request, id) {
                 Some(body) => {
@@ -482,6 +492,73 @@ fn opcua_dictionary_timeout_is_an_operation_failure_without_reissuing_the_value_
         crate::Clock::now(&peer.clock).duration_since(start),
         std::time::Duration::from_millis(25)
     );
+    peer.assert_done();
+}
+
+#[test]
+fn opcua_terminal_metadata_failure_ends_the_batch_and_updates_connection_state() {
+    let peer = Peer::new(vec![Reply::Read(1, 13, vec![raw(8)]), Reply::BadSequence]);
+    let error = peer.read(1).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MalformedData);
+    assert_eq!(error.diagnostics().operation, Some(Operation::Read));
+    assert_eq!(
+        peer.connection.state(),
+        crate::ConnectionState::Failed(ErrorKind::MalformedData)
+    );
+    peer.assert_done();
+}
+
+#[test]
+fn opcua_close_interrupts_pending_structure_metadata_before_timeout() {
+    let peer = Peer::new(vec![
+        Reply::Read(1, 13, vec![raw(8)]),
+        Reply::Timeout,
+        Reply::Close,
+    ]);
+    let start = crate::Clock::now(&peer.clock);
+    let request = ReadRequest::builder(peer.connection.limits())
+        .tag(Tag::new(
+            TagId::new("tag").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;i=1").unwrap()),
+        ))
+        .build()
+        .unwrap();
+    let mut read = peer.connection.read(request);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(read.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(peer.remaining.lock().unwrap().len(), 1);
+    let mut close = peer.connection.close();
+    assert!(close.as_mut().poll(&mut cx).is_pending());
+    let error = block_on_with(&peer.clock, read).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Disconnected);
+    assert_eq!(crate::Clock::now(&peer.clock), start);
+    block_on_with(&peer.clock, close).unwrap();
+    peer.assert_done();
+}
+
+#[test]
+fn opcua_structure_respects_temporal_conversion_requests() {
+    let peer = Peer::new(modern(vec![raw(5), raw(6)]));
+    let request = ReadRequest::builder(peer.connection.limits())
+        .tag(Tag::new(
+            TagId::new("as_time").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;i=1;TIME").unwrap()),
+        ))
+        .tag(Tag::new(
+            TagId::new("as_struct").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;i=2").unwrap()),
+        ))
+        .build()
+        .unwrap();
+    let response = block_on_with(&peer.clock, peer.connection.read(request)).unwrap();
+    let [first, second] = response.items() else {
+        panic!("expected both items")
+    };
+    assert_eq!(
+        first.outcome().as_ref().unwrap_err().kind(),
+        ErrorKind::InvalidDataType
+    );
+    assert_eq!(second.outcome().as_ref().unwrap(), &expected(6));
     peer.assert_done();
 }
 
