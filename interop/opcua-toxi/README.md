@@ -47,9 +47,16 @@ identifiers, container logs, packet capture and `capture-check.txt`.
 Set `INTEROP_EVIDENCE_DIR` to an absolute parent directory to relocate
 the local evidence.
 
+To check a saved `opcua-toxi.pcap` again, place it in the evidence
+directory and run `interop/opcua-toxi/interop.sh replay` with the tshark
+image available. This rewrites only `capture-check.txt` and requires no
+running proxy or server.
+
 The capture includes only disposable, anonymous SecurityPolicy None
 sessions. The capture filter excludes the HTTP control API. tshark checks
-for malformed packets and extracts TCP fields. The [checker](check_capture.py)
+for malformed packets and extracts TCP fields. Its three port mappings
+treat segments as data so unrelated protocol heuristics cannot interpret
+a slice of an array as a new message. The [checker](check_capture.py)
 reassembles each direction, validates the plaintext UA TCP headers and
 matches complete and deliberately truncated multi-chunk replies to the
 peer's bytes. The Rust tests verify the service results. This run makes

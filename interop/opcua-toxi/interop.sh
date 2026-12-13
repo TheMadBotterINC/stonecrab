@@ -124,10 +124,10 @@ case "${1:-}" in
   build) build ;;
   start) start ;;
   wait) wait_ready ;;
-  capture|check) "$HERE/capture.sh" "$1" ;;
+  capture|check|replay) "$HERE/capture.sh" "$1" ;;
   tests) run_tests ;;
   evidence) evidence ;;
   stop) stop ;;
   run) run_all ;;
-  *) die "usage: interop.sh build|start|wait|capture|tests|check|evidence|stop|run" ;;
+  *) die "usage: interop.sh build|start|wait|capture|tests|check|replay|evidence|stop|run" ;;
 esac

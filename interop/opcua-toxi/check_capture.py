@@ -50,7 +50,9 @@ def framing(data, reply, counts):
         end = offset + size
         if end > len(data):
             if start == offset or len(data) - start != CUT:
-                raise ValueError("unexpected truncated chunk")
+                raise ValueError(
+                    f"unexpected truncated chunk, got {len(data) - offset} of {size} bytes"
+                )
             return data[start:], messages
         counts[(kind + flag).decode()] += 1
         if flag != b"C":

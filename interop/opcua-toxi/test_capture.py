@@ -103,6 +103,10 @@ class CaptureTests(unittest.TestCase):
                 self.verify(capture() + [row(4, OBSERVER, 40002, data)])
 
     def test_cuts_are_limited_to_the_exact_downstream_prefix(self):
+        # The first hosted capture stopped after 9,152 bytes of the sliced
+        # response, despite the client completing the read. Keep rejecting it.
+        with self.assertRaisesRegex(ValueError, "got 960 of 8000 bytes"):
+            self.verify(capture() + [row(4, MAIN, 40002, REPLY + LARGE[:9152])])
         for port, tail in (
             (OBSERVER, LARGE[:CUT]), (PEER, LARGE[:CUT]),
             (MAIN, LARGE[: CUT - 1]), (MAIN, LARGE[: CUT - 1] + b"x"),

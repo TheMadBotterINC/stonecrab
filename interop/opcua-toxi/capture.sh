@@ -37,12 +37,18 @@ capture() {
 }
 
 decode() {
-  docker run --rm -i --network none "$IMAGE" -n -r - -T fields "$@" <"$EVIDENCE/$PCAP"
+  # A sliced array can begin with bytes that trigger a heuristic dissector
+  # (Q.931 in the first Linux run). Decode the transport, then let the
+  # framing checker interpret the reassembled UA TCP stream.
+  docker run --rm -i --network none "$IMAGE" -n -r - \
+    -d tcp.port==15040,data -d tcp.port==15041,data -d "tcp.port==$PORT,data" \
+    -T fields "$@" <"$EVIDENCE/$PCAP"
 }
 
 validate() {
   local errors
-  errors="$(decode -Y '_ws.malformed || _ws.expert.severity >= 8388608' -e frame.number | wc -l)"
+  errors="$(decode -Y '_ws.malformed || _ws.expert.severity >= 8388608' \
+    -e frame.number -e frame.protocols -e _ws.expert.message | tee /dev/stderr | wc -l)"
   printf 'Malformed packets or tshark expert errors: %d\n' "$errors"
   (( errors == 0 )) || die "tshark found malformed packets or expert errors"
   # Extract TCP bytes without decoding service payloads. One segment can
@@ -53,19 +59,27 @@ validate() {
     python3 -B "$HERE/check_capture.py" "$PORT"
 }
 
-check() {
-  docker stop -t 10 "$CAPTURE" >/dev/null
-  docker logs "$CAPTURE" >"$EVIDENCE/capture.log" 2>&1
-  docker cp "$CAPTURE:/$PCAP" "$EVIDENCE/$PCAP"
-  stop
+replay() {
   python3 -B "$HERE/test_capture.py"
   validate 2>&1 | tee "$EVIDENCE/capture-check.txt"
 }
 
+check() {
+  # On Linux the last slices may still be buffered in the live capture
+  # ring when nextest exits. Allow two seconds for delivery before SIGTERM.
+  # The checker still requires both complete replies and exactly one cut.
+  sleep 2
+  docker stop -t 10 "$CAPTURE" >/dev/null
+  docker logs "$CAPTURE" >"$EVIDENCE/capture.log" 2>&1
+  docker cp "$CAPTURE:/$PCAP" "$EVIDENCE/$PCAP"
+  stop
+  replay
+}
+
 case "${1:-}" in
   stop) stop; exit 0 ;;
-  capture|check) ;;
-  *) die "usage: capture.sh capture|check|stop" ;;
+  capture|check|replay) ;;
+  *) die "usage: capture.sh capture|check|replay|stop" ;;
 esac
 [[ "${EVIDENCE:-}" == /* ]] || die "EVIDENCE must be an absolute directory"
 [[ "$PORT" =~ ^[1-9][0-9]{0,4}$ ]] && (( PORT <= 65535 && PORT != 8474 && PORT != 15040 && PORT != 15041 )) ||
