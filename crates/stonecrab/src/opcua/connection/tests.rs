@@ -80,8 +80,7 @@ async fn opcua_interop_browse_walks_the_test_namespace() {
     assert_eq!(reply.items().len(), variables);
     for item in reply.items() {
         let name = item.tag().as_str();
-        if name == "structure"
-            || name.ends_with("/ExpandedNodeId")
+        if name.ends_with("/ExpandedNodeId")
             || name.ends_with("/DataValue")
             || name.ends_with("/DiagnosticInfo")
         {
@@ -905,6 +904,7 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
     let doubles =
         |values: &[f64]| PlcValue::List(values.iter().copied().map(PlcValue::F64).collect());
     let expected = vec![
+        ("structure", expected_reading()),
         ("scalar/Boolean", PlcValue::Bool(true)),
         ("scalar/SByte", PlcValue::I8(-12)),
         ("scalar/Byte", PlcValue::U8(200)),
@@ -984,7 +984,6 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
         ("scalar/ExpandedNodeId", "ExpandedNodeId"),
         ("scalar/DataValue", "DataValue"),
         ("scalar/DiagnosticInfo", "DiagnosticInfo"),
-        ("structure", "ExtensionObject"),
     ];
     let large = [
         ("large/Int32_4000", 4000_usize),
@@ -1004,8 +1003,8 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
     }
     let reply = connection.read(request.build().unwrap()).await.unwrap();
     assert_eq!(reply.items().len(), 32);
-    assert_eq!(reply.iter_ok().count(), 28);
-    assert_eq!(reply.iter_failed().count(), 4);
+    assert_eq!(reply.iter_ok().count(), 29);
+    assert_eq!(reply.iter_failed().count(), 3);
     for ((name, expected), item) in expected.iter().zip(reply.items()) {
         assert_eq!(item.tag().as_str(), *name);
         assert_eq!(item.outcome().as_ref().unwrap(), expected, "{name}");
@@ -1039,7 +1038,7 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
     }
     connection.close().await.unwrap();
     println!(
-        "public Read: 18 mapped scalars, four arrays, 2D/3D matrices and 4000/10000-element arrays exact; six named deferred-kind errors isolated; 8192-byte buffers; close passed"
+        "Read passed for a custom structure, built-in scalars, arrays and matrices with 8192-byte buffers. Three unsupported kinds were isolated."
     );
 }
 
@@ -1724,5 +1723,43 @@ async fn opcua_interop_event_subscription_receives_the_test_event() {
         stream.unsubscribe_and_wait().await.unwrap(),
         crate::LossCounters::default()
     );
+    connection.close().await.unwrap();
+}
+
+fn expected_reading() -> PlcValue {
+    PlcValue::Struct(
+        crate::PlcStruct::new(vec![
+            ("Id".to_owned(), PlcValue::U32(42)),
+            ("Value".to_owned(), PlcValue::F64(0.25)),
+            ("Label".to_owned(), PlcValue::String("sample".to_owned())),
+        ])
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer via interop/open62541/interop.sh"]
+// covers: OPCUA-READ-STRUCT-RESOLVE, OPCUA-TYPE-EXTENSION-OBJECT
+async fn opcua_interop_reads_the_custom_structure() {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let connection = driver
+        .connect(driver.parse_config(&uri).unwrap())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let tag = Tag::new(
+            TagId::new("reading").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;s=structure").unwrap()),
+        );
+        let reply = connection
+            .read(request(&*connection, vec![tag]))
+            .await
+            .unwrap();
+        let item = reply.items().first().unwrap();
+        assert_eq!(item.outcome().as_ref().unwrap(), &expected_reading());
+        assert_eq!(item.status().unwrap().code(), 0);
+        assert!(item.source_time().is_some() && item.server_time().is_some());
+    }
     connection.close().await.unwrap();
 }
