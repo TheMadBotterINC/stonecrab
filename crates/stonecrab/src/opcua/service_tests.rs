@@ -186,6 +186,23 @@ fn subscription_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
         ("SubscriptionAcknowledgement", 823, acknowledgement),
         ("PublishRequest", 826, publish),
         ("PublishResponse", 829, published),
+        (
+            "DeleteSubscriptionsRequest",
+            847,
+            [request_header(), word(2), word(9), word(17)].concat(),
+        ),
+        (
+            "DeleteSubscriptionsResponse",
+            850,
+            [
+                response_header(),
+                word(2),
+                word(0),
+                word(0x8028_0000),
+                NULL.to_vec(),
+            ]
+            .concat(),
+        ),
     ]
 }
 
@@ -463,7 +480,7 @@ fn local(id: u32) -> ExpandedNodeId {
 fn opcua_every_generated_service_has_positive_and_negative_vectors() {
     let mut all = vectors();
     all.extend(subscription_vectors());
-    assert_eq!(all.len(), 51, "S116 includes status change notifications");
+    assert_eq!(all.len(), 53, "S117 includes subscription deletion");
     for (name, id, body) in all {
         assert_eq!(
             fixture(name, false),
@@ -592,6 +609,54 @@ fn opcua_status_change_is_decoded_inside_a_notification_message() {
     assert_eq!(status.0, 0x800A_0000);
     assert_eq!(diagnostic_info.inner_status.unwrap().0, 0x8028_0000);
     assert!(matches!(message(true), Err(ParseError::Truncated { .. })));
+}
+
+#[test]
+fn opcua_delete_subscriptions_preserves_result_order_and_bounds_the_id_count() {
+    let request = parse(&envelope(
+        847,
+        &fixture("DeleteSubscriptionsRequest", false),
+    ))
+    .unwrap();
+    let ExtensionBody::Known(request) = request.body else {
+        panic!("expected a decoded deletion request");
+    };
+    let ExtensionObjectDefinition::DeleteSubscriptionsRequest {
+        subscription_ids, ..
+    } = *request
+    else {
+        panic!("expected DeleteSubscriptionsRequest");
+    };
+    assert_eq!(subscription_ids, Some(vec![9, 17]));
+    let response = parse(&envelope(
+        850,
+        &fixture("DeleteSubscriptionsResponse", false),
+    ))
+    .unwrap();
+    let ExtensionBody::Known(response) = response.body else {
+        panic!("expected a decoded deletion response");
+    };
+    let ExtensionObjectDefinition::DeleteSubscriptionsResponse {
+        results: Some(results),
+        diagnostic_infos,
+        ..
+    } = *response
+    else {
+        panic!("expected DeleteSubscriptionsResponse with results");
+    };
+    assert_eq!(
+        results.iter().map(|result| result.0).collect::<Vec<_>>(),
+        [0, 0x8028_0000]
+    );
+    assert_eq!(diagnostic_infos, None);
+    let oversized = [request_header(), i32::MAX.to_le_bytes().to_vec()].concat();
+    assert!(matches!(
+        parse(&envelope(847, &oversized)),
+        Err(ParseError::CountLimit {
+            field: "subscriptionIds",
+            ..
+        })
+    ));
 }
 
 #[test]

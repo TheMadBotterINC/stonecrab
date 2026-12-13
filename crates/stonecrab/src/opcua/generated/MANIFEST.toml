@@ -67,6 +67,8 @@ ExtensionObjectDefinition = [
   "CreateSubscriptionRequest",
   "CreateSubscriptionResponse",
   "DataChangeNotification",
+  "DeleteSubscriptionsRequest",
+  "DeleteSubscriptionsResponse",
   "EndpointDescription",
   "GetEndpointsRequest",
   "GetEndpointsResponse",

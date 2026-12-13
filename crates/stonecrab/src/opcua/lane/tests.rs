@@ -119,6 +119,10 @@ fn opcua_subscription_responses_must_echo_the_request_handle() {
             829,
             include_str!("../../../../../fixtures/opcua/services/PublishResponse.hex"),
         ),
+        (
+            850,
+            include_str!("../../../../../fixtures/opcua/services/DeleteSubscriptionsResponse.hex"),
+        ),
     ] {
         // These independent bodies carry handle 42. The channel request ID is 1.
         let mut body = vec![1, 0];

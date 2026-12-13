@@ -571,6 +571,9 @@ impl Lane {
                 }
                 | Service::PublishResponse {
                     response_header, ..
+                }
+                | Service::DeleteSubscriptionsResponse {
+                    response_header, ..
                 } => Some(response_header),
                 _ => None,
             };

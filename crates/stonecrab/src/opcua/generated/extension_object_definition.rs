@@ -366,6 +366,15 @@ pub(crate) enum ExtensionObjectDefinition {
         results: Option<Vec<StatusCode>>,
         diagnostic_infos: Option<Vec<DiagnosticInfo>>,
     },
+    DeleteSubscriptionsRequest {
+        request_header: RequestHeader,
+        subscription_ids: Option<Vec<u32>>,
+    },
+    DeleteSubscriptionsResponse {
+        response_header: ResponseHeader,
+        results: Option<Vec<StatusCode>>,
+        diagnostic_infos: Option<Vec<DiagnosticInfo>>,
+    },
 }
 
 impl ExtensionObjectDefinition {
@@ -1538,14 +1547,8 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.TransferSubscriptionsResponse (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            847 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.DeleteSubscriptionsRequest (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            850 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.DeleteSubscriptionsResponse (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            847 => Self::parse_delete_subscriptions_request(reader, depth),
+            850 => Self::parse_delete_subscriptions_response(reader, depth),
             340 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.BuildInfo (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -3780,6 +3783,147 @@ impl ExtensionObjectDefinition {
         })
     }
 
+    fn parse_delete_subscriptions_request(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let request_header = RequestHeader::parse(reader, depth, 391)?;
+        let no_of_subscription_ids = reader.read_i32(ByteOrder::LittleEndian)?;
+        let subscription_ids = {
+            let array_count = i64::from(no_of_subscription_ids);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "subscriptionIds",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                let array_needed = array_count.checked_mul(4).ok_or(ParseError::Overflow)?;
+                if array_needed > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "subscriptionIds",
+                        count: array_count,
+                        max: reader.remaining().checked_div(4).unwrap_or(0),
+                    });
+                }
+                let mut array_items = Vec::with_capacity(array_count);
+                for _ in 0..array_count {
+                    array_items.push(reader.read_u32(ByteOrder::LittleEndian)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_subscription_ids)
+            != (if subscription_ids.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(subscription_ids.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfSubscriptionIds",
+                value: u64::from(no_of_subscription_ids.unsigned_abs()),
+            });
+        }
+        Ok(Self::DeleteSubscriptionsRequest {
+            request_header,
+            subscription_ids,
+        })
+    }
+
+    fn parse_delete_subscriptions_response(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let response_header = ResponseHeader::parse(reader, depth, 394)?;
+        let no_of_results = reader.read_i32(ByteOrder::LittleEndian)?;
+        let results = {
+            let array_count = i64::from(no_of_results);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "results",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "results",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(StatusCode::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        let no_of_diagnostic_infos = reader.read_i32(ByteOrder::LittleEndian)?;
+        let diagnostic_infos = {
+            let array_count = i64::from(no_of_diagnostic_infos);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "diagnosticInfos",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "diagnosticInfos",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(DiagnosticInfo::parse(reader, depth)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_results)
+            != (if results.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(results.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfResults",
+                value: u64::from(no_of_results.unsigned_abs()),
+            });
+        }
+        if i64::from(no_of_diagnostic_infos)
+            != (if diagnostic_infos.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfDiagnosticInfos",
+                value: u64::from(no_of_diagnostic_infos.unsigned_abs()),
+            });
+        }
+        Ok(Self::DeleteSubscriptionsResponse {
+            response_header,
+            results,
+            diagnostic_infos,
+        })
+    }
+
     pub(crate) fn serialize(
         &self,
         writer: &mut BoundedWriter,
@@ -3887,6 +4031,12 @@ impl ExtensionObjectDefinition {
             }
             Self::PublishRequest { .. } => self.serialize_publish_request(writer, depth),
             Self::PublishResponse { .. } => self.serialize_publish_response(writer, depth),
+            Self::DeleteSubscriptionsRequest { .. } => {
+                self.serialize_delete_subscriptions_request(writer, depth)
+            }
+            Self::DeleteSubscriptionsResponse { .. } => {
+                self.serialize_delete_subscriptions_response(writer, depth)
+            }
         }
     }
 
@@ -5464,6 +5614,84 @@ impl ExtensionObjectDefinition {
         }
         writer.write_u8(join_bits(0x00, 7, 1, u8::from(*more_notifications))?)?;
         notification_message.serialize(writer, depth)?;
+        let no_of_results = i32::try_from(if results.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(results.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_results, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = results {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        let no_of_diagnostic_infos = i32::try_from(if diagnostic_infos.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(diagnostic_infos.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_diagnostic_infos, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = diagnostic_infos {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_delete_subscriptions_request(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::DeleteSubscriptionsRequest {
+            request_header,
+            subscription_ids,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.DeleteSubscriptionsRequest",
+                value: 0,
+            });
+        };
+        request_header.serialize(writer, depth)?;
+        let no_of_subscription_ids = i32::try_from(if subscription_ids.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(subscription_ids.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_subscription_ids, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = subscription_ids {
+            for array_item in array_items {
+                writer.write_u32(*array_item, ByteOrder::LittleEndian)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn serialize_delete_subscriptions_response(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::DeleteSubscriptionsResponse {
+            response_header,
+            results,
+            diagnostic_infos,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.DeleteSubscriptionsResponse",
+                value: 0,
+            });
+        };
+        response_header.serialize(writer, depth)?;
         let no_of_results = i32::try_from(if results.is_none() {
             -1_i64
         } else {
