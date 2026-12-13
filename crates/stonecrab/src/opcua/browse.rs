@@ -284,18 +284,72 @@ pub(super) async fn related(
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<Option<NodeId>> {
+    let target = unique_related(session, description, 2, |_| true, deadline, cancel).await?;
+    Ok(target.map(|r| r.node_id.node_id))
+}
+
+/// Legacy dictionaries may offer several encodings. Only the standard
+/// namespace-zero `Default Binary` browse name identifies the write target.
+pub(super) async fn binary_encoding(
+    session: &Session,
+    data_type: &NodeId,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Option<NodeId>> {
+    let description = BrowseDescription {
+        node_id: data_type.clone(),
+        browse_direction: BrowseDirection::BrowseDirectionForward,
+        reference_type_id: NodeId::numeric(0, 38), // HasEncoding
+        include_subtypes: false,
+        node_class_mask: 1, // Object
+        result_mask: 15,    // ReferenceTypeId, IsForward, NodeClass and BrowseName
+    };
+    let target = unique_related(
+        session,
+        description,
+        8,
+        |r| {
+            r.browse_name.namespace_index == 0
+                && r.browse_name.name.as_bytes() == Some(b"Default Binary")
+        },
+        deadline,
+        cancel,
+    )
+    .await?;
+    Ok(target
+        .filter(|r| r.node_class == NodeClass::NodeClassObject)
+        .map(|r| r.node_id.node_id))
+}
+
+/// A second matching name, even on a remote node, makes the choice ambiguous.
+/// Check the complete page before accepting a candidate or its local node id.
+async fn unique_related(
+    session: &Session,
+    description: BrowseDescription,
+    max: u32,
+    select: fn(&ReferenceDescription) -> bool,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Option<ReferenceDescription>> {
     let mut points = Points::new(session);
     let relation = description.reference_type_id.clone();
     let forward = description.browse_direction == BrowseDirection::BrowseDirectionForward;
-    let page = points.page_for(description, 2, deadline, cancel).await?;
+    let page = points.page_for(description, max, deadline, cancel).await?;
     if !points.known.is_empty() {
         points.release(deadline, cancel).await?;
         return Ok(None);
     }
-    let Some([reference]) = page.references.as_deref() else {
+    let references = page.references.unwrap_or_default();
+    if page.status_code.0 & 0xc000_0000 != 0
+        || references.len() > usize::try_from(max).unwrap_or(usize::MAX)
+    {
+        return Ok(None);
+    }
+    let mut matches = references.into_iter().filter(select);
+    let Some(reference) = matches.next() else {
         return Ok(None);
     };
-    if page.status_code.0 & 0xc000_0000 != 0
+    if matches.next().is_some()
         || reference.reference_type_id != relation
         || reference.is_forward != forward
         || reference.node_id.namespace_uri.is_some()
@@ -304,7 +358,7 @@ pub(super) async fn related(
     {
         return Ok(None);
     }
-    Ok(Some(reference.node_id.node_id.clone()))
+    Ok(Some(reference))
 }
 
 struct Work {

@@ -204,6 +204,18 @@ impl Rig {
             ),
         )
     }
+
+    fn binary_encoding(&self) -> Result<Option<NodeId>> {
+        block_on_with(
+            &self.clock,
+            binary_encoding(
+                &self.connection.current(),
+                &NodeId::numeric(1, 5001),
+                Deadline::after(self.clock.now(), Duration::from_secs(1))?,
+                &CancellationToken::new(),
+            ),
+        )
+    }
 }
 
 fn relation(id: u32, direction: BrowseDirection) -> BrowseDescription {
@@ -365,6 +377,139 @@ fn opcua_browse_related_propagates_a_malformed_browse_page() {
         .related(relation(39, BrowseDirection::BrowseDirectionForward))
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MalformedData);
+}
+
+fn encoding(number: u32, name: &str) -> ReferenceDescription {
+    let mut target = reference(NodeId::numeric(1, number), name);
+    target.reference_type_id = NodeId::numeric(0, 38);
+    target.browse_name.namespace_index = 0;
+    target
+}
+
+#[test]
+// covers: OPCUA-WRITE-STRUCT
+fn opcua_browse_binary_encoding_uses_the_exact_qualified_name_among_other_encodings() {
+    let rig = Rig::new("", |service, handle| {
+        let Service::BrowseRequest {
+            requested_max_references_per_node,
+            nodes_to_browse,
+            ..
+        } = service
+        else {
+            panic!("expected HasEncoding browse")
+        };
+        assert_eq!(requested_max_references_per_node, 8);
+        assert_eq!(
+            nodes_to_browse,
+            Some(vec![BrowseDescription {
+                node_id: NodeId::numeric(1, 5001),
+                browse_direction: BrowseDirection::BrowseDirectionForward,
+                reference_type_id: NodeId::numeric(0, 38),
+                include_subtypes: false,
+                node_class_mask: 1,
+                result_mask: 15,
+            }])
+        );
+        let mut other = encoding(7001, "Default Binary");
+        other.browse_name.namespace_index = 1;
+        let mut binary = encoding(5002, "Default Binary");
+        binary.display_name = LocalizedText::default();
+        page(
+            handle,
+            false,
+            vec![result(
+                b"",
+                vec![
+                    encoding(5003, "Default XML"),
+                    other,
+                    binary,
+                    encoding(5004, "Default JSON"),
+                    encoding(5005, "default binary"),
+                ],
+            )],
+        )
+    });
+    assert_eq!(
+        rig.binary_encoding().unwrap(),
+        Some(NodeId::numeric(1, 5002))
+    );
+}
+
+#[test]
+fn opcua_browse_binary_encoding_refuses_ambiguous_invalid_and_oversized_pages() {
+    let binary = encoding(5002, "Default Binary");
+    let mut remote = binary.clone();
+    remote.node_id.server_index = Some(1);
+    let mut by_uri = binary.clone();
+    by_uri.node_id.namespace_uri = Some(UaString::new("urn:remote"));
+    let mut null = binary.clone();
+    null.node_id = ExpandedNodeId::local(NodeId::numeric(0, 0));
+    let mut oversized = vec![encoding(5003, "Default XML"); 8];
+    oversized.push(binary.clone());
+    for refs in [
+        vec![encoding(5004, "Default JSON")],
+        vec![binary.clone(), encoding(6002, "Default Binary")],
+        vec![binary.clone(), remote.clone()],
+        vec![remote],
+        vec![by_uri],
+        vec![null],
+        vec![ReferenceDescription {
+            is_forward: false,
+            ..binary.clone()
+        }],
+        vec![ReferenceDescription {
+            reference_type_id: NodeId::numeric(0, 39),
+            ..binary.clone()
+        }],
+        vec![ReferenceDescription {
+            node_class: NodeClass::NodeClassVariable,
+            ..binary
+        }],
+        oversized,
+    ] {
+        let rig = Rig::new("", move |_, handle| {
+            page(handle, false, vec![result(b"", refs.clone())])
+        });
+        assert_eq!(rig.binary_encoding().unwrap(), None);
+    }
+}
+
+#[test]
+fn opcua_browse_binary_encoding_releases_an_incomplete_answer() {
+    let rig = Rig::new("", |service, handle| match service {
+        Service::BrowseRequest { .. } => page(
+            handle,
+            false,
+            vec![result(b"more", vec![encoding(5002, "Default Binary")])],
+        ),
+        Service::BrowseNextRequest {
+            release_continuation_points,
+            continuation_points,
+            ..
+        } => {
+            assert!(release_continuation_points);
+            assert_eq!(
+                continuation_points,
+                Some(vec![UaByteString::new(b"more".to_vec())])
+            );
+            page(handle, true, vec![])
+        }
+        _ => unreachable!(),
+    });
+    assert_eq!(rig.binary_encoding().unwrap(), None);
+    assert!(matches!(
+        rig.services().last(),
+        Some(Service::BrowseNextRequest { .. })
+    ));
+    assert!(
+        rig.connection
+            .current()
+            .continuations
+            .pending
+            .lock()
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
