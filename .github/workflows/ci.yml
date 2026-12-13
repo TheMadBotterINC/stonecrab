@@ -321,6 +321,22 @@ jobs:
           path: target/interop-evidence/libmodbus/
       - run: interop/libmodbus/interop.sh stop
         if: ${{ always() }}
+  factory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: "1.99.1"
+      - run: cargo test --locked -p stonecrab --example profile_validate --features opcua
+      - run: cargo run --locked -p stonecrab --example profile_validate -- profiles/documented/modbus-rtu/solo_slm1_c.toml --fixture interop/factory/profiles/fixtures/solo.toml
+      - run: bash interop/factory/check.sh --outage
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: factory-evidence
+          path: target/interop-evidence/factory/
   interop-opcua:
     # The OPC UA peer: open62541 v1.5.9 in Docker, built from the source at the pinned tag
     # commit with its OpenSSL backend on a Debian trixie image pinned by digest (slice S81).

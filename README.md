@@ -124,6 +124,28 @@ data types, byte-order modes, configuration keys, tested peers and platforms is
 parity row in [`docs/parity/`](docs/parity); divergences from Apache PLC4X are listed
 there with their references.
 
+## Virtual factory
+
+Run `mise run factory` from a checkout with Docker Compose and Rust. The
+[factory](interop/factory/README.md) serves 19 measurements from six synthetic
+devices over loopback Modbus TCP, RTU over TCP and OPC UA. The checks browse
+variables, inject sensor faults, interrupt all three transports and verify
+that every reading goes stale with its original timestamp before recovery.
+The test removes its containers and keeps logs in `target/interop-evidence/factory/`.
+
+To try the [profile validator](crates/stonecrab/examples/profile_validate.rs)
+without Docker, replay the documented SOLO temperature controller map locally.
+The synthetic input of 250 should yield 25.0 °C with good quality.
+
+```sh
+cargo run --locked --example profile_validate -- \
+  profiles/documented/modbus-rtu/solo_slm1_c.toml \
+  --fixture interop/factory/profiles/fixtures/solo.toml
+```
+
+Omit `--fixture` to check a profile and list the input names and types. Add
+`--features opcua` before `--` when validating an OPC UA profile.
+
 ## Quick start
 Clone the repository (the profiles are repository data, not shipped in the package) and run
 the `profile_read` example from its root. It loads a synthetic profile, builds the tags
