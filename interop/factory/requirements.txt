@@ -1,0 +1,15 @@
+aiofiles==25.1.0
+aiosqlite==0.22.1
+asyncua==1.1.8
+cffi==2.1.1
+coverage==7.10.7
+cryptography==51.0.1
+pycparser==3.12
+pymodbus==3.8.6
+pyOpenSSL==26.5.1
+python-dateutil==4.0.0
+pytz==2026.6
+sortedcontainers==2.4.0
+typing_extensions==4.16.0
+tzdata==2026.6
+wait-for2==0.3.2; python_version < '3.12'
