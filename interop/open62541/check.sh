@@ -120,6 +120,10 @@ if start_server 4850; then
   expect_output "matrix/Double_2x2x2 has dimensions 2x2x2" 4850 'Dimensions: \[2, 2, 2\]' None None --read matrix/Double_2x2x2
   expect_output "array/String has three elements" 4850 '"alpha", +"beta", +"gamma"' None None --read array/String
   expect_output "structure is an extension object of encoding ns=1;i=5002" 4850 'UaTypeId: "ns=1;i=5002"' None None --read structure
+  expect_output "writable/structure accepts the encoded Reading" 4850 '(^| )write: Good .*UaTypeId: "ns=1;i=5002"' \
+    None None --read writable/structure --write-back
+  expect_output "structure refuses the same write" 4850 '(^| )write: BadUserAccessDenied .*UaTypeId: "ns=1;i=5002"' \
+    None None --read structure --write-back
   expect_output "writable/Int32 takes a write" 4850 '(^| )write: Good.*= \{ +UaType: 6, +Value: 31337 \}' \
     None None --read writable/Int32 --write-int32 31337
   expect_output "scalar/Int32 refuses a write (BadUserAccessDenied)" 4850 '(^| )write: BadUserAccessDenied' None None --read scalar/Int32 --write-int32 1

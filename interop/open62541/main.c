@@ -18,6 +18,7 @@
  *   writable/Int32Array   an Int32 array that takes any length
  *   counter         UInt32, +1 every second, read only
  *   structure       a custom structure (UInt32 id, Double value, String label), read only
+ *   writable/structure  a separate read-write instance of the same Reading type
  *   events/Source   an event source (BaseEventType, a tick every OPCUA_EVENT_PERIOD_MS)
  *   events/Fire     a method that fires one more event at once
  *
@@ -267,6 +268,7 @@ add_scalars(UA_Server *server) {
     UA_Variant v;
     UA_Variant_setScalar(&v, &reading, &reading_type);
     add_variable(server, "structure", &reading_type, v, UA_VALUERANK_SCALAR, 0, NULL, false);
+    add_variable(server, "writable/structure", &reading_type, v, UA_VALUERANK_SCALAR, 0, NULL, true);
 
     UA_Boolean bools[3] = {true, false, true};
     UA_Int32 ints[5] = {1, -2, 3, -4, 5};
