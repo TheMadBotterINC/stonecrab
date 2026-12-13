@@ -386,7 +386,7 @@ in that order on two events, including severity 500, locale `en-US` and increasi
 
 ### S119 custom structure reads
 
-All 26 selected tests passed locally against open62541 v1.5.9.
+The S119 run passed all 26 tests selected at the time against open62541 v1.5.9.
 `opcua_interop_reads_the_custom_structure` read `ns=1;s=structure` twice on
 one anonymous None session. The driver resolved `Reading` via the type's
 `DataTypeDefinition`. Both reads returned an ordered `PlcValue::Struct` with
@@ -405,16 +405,21 @@ unit tests exercise optional masks and one-dimensional array members.
 
 ### S120 custom structure writes
 
-`opcua_interop_custom_structure_write_then_read_round_trips` starts a fresh
-anonymous None session with `access=read-write`. Its first public operation
-is a write to both `Reading` nodes. The request supplies fields in reverse
-order to check that the driver encodes them by name. The test expects a Good
-confirmation for `writable/structure` and a local `AccessDenied` rejection
-for `structure`. It reads both back, checks that only the writable node
-changed to `Id` 73, `Value` -3.5 and `Label` `updated 水` in declaration order,
-then restores and verifies the initial value.
+All 27 selected Rust tests and the native peer check passed locally against
+open62541 v1.5.9. In `opcua_interop_custom_structure_write_then_read_round_trips`,
+the first public operation on a fresh anonymous None session with
+`access=read-write` was a write to both `Reading` nodes. The request supplied
+the fields in reverse order. The driver used `DataTypeDefinition`, received
+Good for `writable/structure` and rejected `structure` locally with
+`AccessDenied`. Readback confirmed that only the writable node changed,
+returning `Id` 73, `Value` -3.5 and `Label` `updated 水` in declaration order.
+The test restored the original value and verified it with another read.
 
-The in-image C client checks access independently. Its `--write-back` option
-reads the encoded ExtensionObject and sends it back unchanged. The script
-requires Good on `writable/structure`, BadUserAccessDenied on `structure`
-and the original binary encoding ID on both subsequent reads.
+The in-image C client independently sent the encoded ExtensionObject back
+unchanged with `--write-back`. It received Good on `writable/structure` and
+BadUserAccessDenied on `structure`. Both reads retained the original binary
+encoding ID.
+
+The live structure test covered three required scalar fields. Scripted peers
+exercised legacy lookup, optional string presence and lost replies. This run
+did not exercise structure writes on protected channels or physical hardware.

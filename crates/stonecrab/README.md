@@ -71,8 +71,9 @@ operations.
 | Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; OPC UA typed browse since S113 |
 | OPC UA browse | interoperability-tested with open62541 |
 | OPC UA scalar custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
-| OPC UA legacy binary dictionary lookup for reads | simulator-tested |
-| Optional fields and one-dimensional array members in OPC UA structures | build-tested with encoder, decoder and dictionary unit tests |
+| OPC UA scalar custom structure writes and readback via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required fields on an anonymous None session |
+| OPC UA legacy dictionary reads and writes, optional string presence and lost write replies | simulator-tested |
+| One-dimensional array members in OPC UA structures | build-tested with encoder, decoder and dictionary unit tests |
 | OPC UA native change-of-state, cyclic and event subscriptions | interoperability-tested locally with open62541 on anonymous None sessions |
 | Device discovery | not supported |
 | `sensors`: synthetic profiles against the simulator | simulator-tested |

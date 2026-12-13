@@ -33,8 +33,9 @@ socket and starts no discovery.
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
 | Scalar binary custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
-| Legacy binary dictionary lookup and reuse of cached definitions on reads | simulator-tested against a scripted server |
-| Optional fields and one-dimensional array members in custom structures | build-tested with encoder, decoder and dictionary unit tests |
+| Scalar custom structure writes and readback via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required fields on an anonymous None session |
+| Legacy dictionary reads and writes, cache reuse, optional string presence and lost write replies | simulator-tested against a scripted server |
+| One-dimensional array members in custom structures | build-tested with encoder, decoder and dictionary unit tests |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
 | Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
@@ -639,9 +640,10 @@ and inverse `HasComponent` references to look for the named type in a legacy
 binary dictionary. These requests share the read deadline and cancellation
 token. Cancellation, timeout, disconnect or backpressure can end the call.
 
-Each session retains up to 64 successfully decoded layouts, evicting the
-oldest first. Encoding IDs longer than 4,096 bytes on the wire bypass the
-cache. A reconnect starts with an empty cache. The legacy XML reader accepts
+Each session retains up to 64 layouts after successful decoding or encoding,
+evicting the oldest first. Encoding IDs and write target IDs longer than
+4,096 bytes on the wire bypass the cache. A reconnect starts with an empty
+cache. The legacy XML reader accepts
 little-endian `BinarySchema` declarations and limits input to 1 MiB and
 32,768 XML nodes. It rejects DTDs and does not follow imports.
 
@@ -763,10 +765,18 @@ For example, the test server's `ns=1;s=writable/structure` takes `Id` as a
 driver matches names exactly. You can supply `Label` first and the wire
 order will still be `Id`, `Value`, `Label`.
 
-The driver resolves the variable's data type and binary encoding from
-metadata. It uses `DataTypeDefinition` or follows the type's `Default Binary`
-encoding to a legacy dictionary. It never reads the variable's current value
-to infer the layout or fill missing fields. Each field can be a scalar or
+The target variable's `DataType` and its default binary encoding must both
+have node IDs in nonzero namespaces. The driver checks the variable's rank
+and write access before resolving `DataTypeDefinition`. If the definition
+is unavailable, the driver looks for a legacy dictionary. The type's
+`HasEncoding` references must fit on one complete page of at most eight
+references. Exactly one must identify a local object with the namespace-zero
+browse name `Default Binary`. Ambiguous or paginated results reject the item.
+
+The driver can reuse a write layout for the same variable on that session.
+A read or a write to another variable of the same type cannot establish
+write access. The driver never reads the variable's current value to infer
+the layout or fill missing fields. Each field can be a scalar or
 one-dimensional array of a built-in type from Boolean through String
 (IDs 1–12). Supply arrays as `PlcValue::List`. Omit an optional field to
 clear its presence bit. Passing `PlcValue::Null` for an optional string or

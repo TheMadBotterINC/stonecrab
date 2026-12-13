@@ -12,6 +12,10 @@ specification-stage placeholder.
   Unknown names and missing required fields reject only the affected item.
   A lost reply after possible transmission leaves the outcome `Unknown`.
   The driver never replays the write.
+- **Test evidence (S120)** All 27 selected [open62541 tests](interop/open62541/README.md#s120-custom-structure-writes)
+  and the native peer check passed locally. A fresh anonymous None session
+  wrote a `Reading`, verified its fields in declaration order and restored
+  the original value. The driver rejected the read-only node locally.
 - **Added (S119)** OPC UA reads of scalar binary custom structures. Each
   session caches up to 64 definitions after successful decoding. The driver
   checks `DataTypeDefinition` first and can fall back to a legacy binary
