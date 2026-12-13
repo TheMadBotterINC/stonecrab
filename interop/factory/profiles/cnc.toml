@@ -1,0 +1,39 @@
+id = "cnc"
+schema_version = 1
+validation = "synthetic"
+
+[connection]
+scheme = "opcua"
+
+[provenance]
+source = "Stonecrab virtual factory, synthetic loopback data only"
+
+[[measurements]]
+name = "spindle_speed_rpm"
+address = "ns=2;s=CNC/Speed"
+data_type = "UINT"
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "ns=2;s=CNC/Status", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "load"
+address = "ns=2;s=CNC/Load"
+data_type = "UINT"
+unit = "%"
+range = { min = 0.0, max = 100.0 }
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "ns=2;s=CNC/Status", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "cycle_count"
+address = "ns=2;s=CNC/Count"
+data_type = "UINT"
+unit = "1"
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "ns=2;s=CNC/Status", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
