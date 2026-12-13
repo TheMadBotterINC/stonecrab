@@ -165,6 +165,8 @@ src/opcua/generated/security_token_request_type.rs
 src/opcua/generated/signature_data.rs
 src/opcua/generated/signed_software_certificate.rs
 src/opcua/generated/simple_attribute_operand.rs
+src/opcua/generated/structure_field.rs
+src/opcua/generated/structure_type.rs
 src/opcua/generated/subscription_acknowledgement.rs
 src/opcua/generated/timestamps_to_return.rs
 src/opcua/generated/user_token_policy.rs

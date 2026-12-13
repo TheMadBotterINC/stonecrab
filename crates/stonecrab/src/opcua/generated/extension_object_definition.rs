@@ -55,6 +55,8 @@ use super::security_token_request_type::SecurityTokenRequestType;
 use super::signature_data::SignatureData;
 use super::signed_software_certificate::SignedSoftwareCertificate;
 use super::simple_attribute_operand::SimpleAttributeOperand;
+use super::structure_field::StructureField;
+use super::structure_type::StructureType;
 use super::subscription_acknowledgement::SubscriptionAcknowledgement;
 use super::timestamps_to_return::TimestampsToReturn;
 use super::user_token_policy::UserTokenPolicy;
@@ -68,6 +70,21 @@ use super::write_value::WriteValue;
     reason = "unreachable_pub forbids plain pub in a private module"
 )]
 pub(crate) enum ExtensionObjectDefinition {
+    StructureField {
+        name: PascalString,
+        description: LocalizedText,
+        data_type: NodeId,
+        value_rank: i32,
+        array_dimensions: Option<Vec<u32>>,
+        max_string_length: u32,
+        is_optional: bool,
+    },
+    StructureDefinition {
+        default_encoding_id: NodeId,
+        base_data_type: NodeId,
+        structure_type: StructureType,
+        fields: Option<Vec<StructureField>>,
+    },
     ApplicationDescription {
         application_uri: PascalString,
         product_uri: PascalString,
@@ -956,14 +973,8 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.DataTypeDefinition (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            103 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.StructureField (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
-            101 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.StructureDefinition (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            103 => Self::parse_structure_field(reader, depth),
+            101 => Self::parse_structure_definition(reader, depth),
             102 => Err(ParseError::InvalidDiscriminator {
                 field: "ExtensionObjectDefinition.EnumDefinition (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
@@ -1658,6 +1669,122 @@ impl ExtensionObjectDefinition {
                 value: i64::from(extension_id).cast_unsigned(),
             }),
         }
+    }
+
+    fn parse_structure_field(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let name = PascalString::parse(reader, depth)?;
+        let description = LocalizedText::parse(reader, depth)?;
+        let data_type = NodeId::parse(reader, depth)?;
+        let value_rank = reader.read_i32(ByteOrder::LittleEndian)?;
+        let no_of_array_dimensions = reader.read_i32(ByteOrder::LittleEndian)?;
+        let array_dimensions = {
+            let array_count = i64::from(no_of_array_dimensions);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "arrayDimensions",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                let array_needed = array_count.checked_mul(4).ok_or(ParseError::Overflow)?;
+                if array_needed > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "arrayDimensions",
+                        count: array_count,
+                        max: reader.remaining().checked_div(4).unwrap_or(0),
+                    });
+                }
+                let mut array_items = Vec::with_capacity(array_count);
+                for _ in 0..array_count {
+                    array_items.push(reader.read_u32(ByteOrder::LittleEndian)?);
+                }
+                Some(array_items)
+            }
+        };
+        let max_string_length = reader.read_u32(ByteOrder::LittleEndian)?;
+        let bits = reader.read_u8()?;
+        let is_optional = split_bits(bits, 7, 1)? != 0;
+        if i64::from(no_of_array_dimensions)
+            != (if array_dimensions.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(array_dimensions.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfArrayDimensions",
+                value: u64::from(no_of_array_dimensions.unsigned_abs()),
+            });
+        }
+        Ok(Self::StructureField {
+            name,
+            description,
+            data_type,
+            value_rank,
+            array_dimensions,
+            max_string_length,
+            is_optional,
+        })
+    }
+
+    fn parse_structure_definition(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let default_encoding_id = NodeId::parse(reader, depth)?;
+        let base_data_type = NodeId::parse(reader, depth)?;
+        let structure_type = StructureType::parse(reader)?;
+        let no_of_fields = reader.read_i32(ByteOrder::LittleEndian)?;
+        let fields = {
+            let array_count = i64::from(no_of_fields);
+            if array_count == -1 {
+                None
+            } else {
+                let array_count = usize::try_from(array_count).map_err(|_overflow| {
+                    ParseError::InvalidDiscriminator {
+                        field: "fields",
+                        value: array_count.unsigned_abs(),
+                    }
+                })?;
+                if array_count > reader.remaining() {
+                    return Err(ParseError::CountLimit {
+                        field: "fields",
+                        count: array_count,
+                        max: reader.remaining(),
+                    });
+                }
+                let mut array_items = Vec::new();
+                for _ in 0..array_count {
+                    array_items.push(StructureField::parse(reader, depth, 103)?);
+                }
+                Some(array_items)
+            }
+        };
+        if i64::from(no_of_fields)
+            != (if fields.is_none() {
+                -1_i64
+            } else {
+                i64::try_from(fields.as_ref().map_or(0, Vec::len))
+                    .map_err(|_overflow| ParseError::Overflow)?
+            })
+        {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "noOfFields",
+                value: u64::from(no_of_fields.unsigned_abs()),
+            });
+        }
+        Ok(Self::StructureDefinition {
+            default_encoding_id,
+            base_data_type,
+            structure_type,
+            fields,
+        })
     }
 
     fn parse_application_description(
@@ -2470,8 +2597,8 @@ impl ExtensionObjectDefinition {
         depth: Depth,
     ) -> Result<Self, ParseError> {
         let request_header = RequestHeader::parse(reader, depth, 391)?;
-        let bits = reader.read_u8()?;
-        let delete_subscriptions = split_bits(bits, 7, 1)? != 0;
+        let bits_1 = reader.read_u8()?;
+        let delete_subscriptions = split_bits(bits_1, 7, 1)? != 0;
         Ok(Self::CloseSessionRequest {
             request_header,
             delete_subscriptions,
@@ -2507,8 +2634,8 @@ impl ExtensionObjectDefinition {
         let node_id = NodeId::parse(reader, depth)?;
         let browse_direction = BrowseDirection::parse(reader)?;
         let reference_type_id = NodeId::parse(reader, depth)?;
-        let bits_1 = reader.read_u8()?;
-        let include_subtypes = split_bits(bits_1, 7, 1)? != 0;
+        let bits_2 = reader.read_u8()?;
+        let include_subtypes = split_bits(bits_2, 7, 1)? != 0;
         let node_class_mask = reader.read_u32(ByteOrder::LittleEndian)?;
         let result_mask = reader.read_u32(ByteOrder::LittleEndian)?;
         Ok(Self::BrowseDescription {
@@ -2526,8 +2653,8 @@ impl ExtensionObjectDefinition {
         depth: Depth,
     ) -> Result<Self, ParseError> {
         let reference_type_id = NodeId::parse(reader, depth)?;
-        let bits_2 = reader.read_u8()?;
-        let is_forward = split_bits(bits_2, 7, 1)? != 0;
+        let bits_3 = reader.read_u8()?;
+        let is_forward = split_bits(bits_3, 7, 1)? != 0;
         let node_id = ExpandedNodeId::parse(reader, depth)?;
         let browse_name = QualifiedName::parse(reader, depth)?;
         let display_name = LocalizedText::parse(reader, depth)?;
@@ -2745,8 +2872,8 @@ impl ExtensionObjectDefinition {
         depth: Depth,
     ) -> Result<Self, ParseError> {
         let request_header = RequestHeader::parse(reader, depth, 391)?;
-        let bits_3 = reader.read_u8()?;
-        let release_continuation_points = split_bits(bits_3, 7, 1)? != 0;
+        let bits_4 = reader.read_u8()?;
+        let release_continuation_points = split_bits(bits_4, 7, 1)? != 0;
         let no_of_continuation_points = reader.read_i32(ByteOrder::LittleEndian)?;
         let continuation_points = {
             let array_count = i64::from(no_of_continuation_points);
@@ -3417,8 +3544,8 @@ impl ExtensionObjectDefinition {
         let sampling_interval = reader.read_f64(ByteOrder::LittleEndian)?;
         let filter = ExtensionObject::parse(reader, depth)?;
         let queue_size = reader.read_u32(ByteOrder::LittleEndian)?;
-        let bits_4 = reader.read_u8()?;
-        let discard_oldest = split_bits(bits_4, 7, 1)? != 0;
+        let bits_5 = reader.read_u8()?;
+        let discard_oldest = split_bits(bits_5, 7, 1)? != 0;
         Ok(Self::MonitoringParameters {
             client_handle,
             sampling_interval,
@@ -3613,8 +3740,8 @@ impl ExtensionObjectDefinition {
         let requested_lifetime_count = reader.read_u32(ByteOrder::LittleEndian)?;
         let requested_max_keep_alive_count = reader.read_u32(ByteOrder::LittleEndian)?;
         let max_notifications_per_publish = reader.read_u32(ByteOrder::LittleEndian)?;
-        let bits_5 = reader.read_u8()?;
-        let publishing_enabled = split_bits(bits_5, 7, 1)? != 0;
+        let bits_6 = reader.read_u8()?;
+        let publishing_enabled = split_bits(bits_6, 7, 1)? != 0;
         let priority = reader.read_u8()?;
         Ok(Self::CreateSubscriptionRequest {
             request_header,
@@ -3999,8 +4126,8 @@ impl ExtensionObjectDefinition {
                 Some(array_items)
             }
         };
-        let bits_6 = reader.read_u8()?;
-        let more_notifications = split_bits(bits_6, 7, 1)? != 0;
+        let bits_7 = reader.read_u8()?;
+        let more_notifications = split_bits(bits_7, 7, 1)? != 0;
         let notification_message = NotificationMessage::parse(reader, depth, 805)?;
         let no_of_results = reader.read_i32(ByteOrder::LittleEndian)?;
         let results = {
@@ -4251,6 +4378,8 @@ impl ExtensionObjectDefinition {
         depth: Depth,
     ) -> Result<(), ParseError> {
         match self {
+            Self::StructureField { .. } => self.serialize_structure_field(writer, depth),
+            Self::StructureDefinition { .. } => self.serialize_structure_definition(writer, depth),
             Self::ApplicationDescription { .. } => {
                 self.serialize_application_description(writer, depth)
             }
@@ -4373,6 +4502,83 @@ impl ExtensionObjectDefinition {
                 self.serialize_delete_subscriptions_response(writer, depth)
             }
         }
+    }
+
+    fn serialize_structure_field(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::StructureField {
+            name,
+            description,
+            data_type,
+            value_rank,
+            array_dimensions,
+            max_string_length,
+            is_optional,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.StructureField",
+                value: 0,
+            });
+        };
+        name.serialize(writer, depth)?;
+        description.serialize(writer, depth)?;
+        data_type.serialize(writer, depth)?;
+        writer.write_i32(*value_rank, ByteOrder::LittleEndian)?;
+        let no_of_array_dimensions = i32::try_from(if array_dimensions.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(array_dimensions.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_array_dimensions, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = array_dimensions {
+            for array_item in array_items {
+                writer.write_u32(*array_item, ByteOrder::LittleEndian)?;
+            }
+        }
+        writer.write_u32(*max_string_length, ByteOrder::LittleEndian)?;
+        writer.write_u8(join_bits(0x00, 7, 1, u8::from(*is_optional))?)
+    }
+
+    fn serialize_structure_definition(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::StructureDefinition {
+            default_encoding_id,
+            base_data_type,
+            structure_type,
+            fields,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.StructureDefinition",
+                value: 0,
+            });
+        };
+        default_encoding_id.serialize(writer, depth)?;
+        base_data_type.serialize(writer, depth)?;
+        structure_type.serialize(writer)?;
+        let no_of_fields = i32::try_from(if fields.is_none() {
+            -1_i64
+        } else {
+            i64::try_from(fields.as_ref().map_or(0, Vec::len))
+                .map_err(|_overflow| ParseError::Overflow)?
+        })
+        .map_err(|_overflow| ParseError::Overflow)?;
+        writer.write_i32(no_of_fields, ByteOrder::LittleEndian)?;
+        if let Some(array_items) = fields {
+            for array_item in array_items {
+                array_item.serialize(writer, depth)?;
+            }
+        }
+        Ok(())
     }
 
     fn serialize_application_description(

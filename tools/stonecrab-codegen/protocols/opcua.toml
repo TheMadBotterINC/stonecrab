@@ -1,4 +1,4 @@
-# S118 / ADR-0034: the pinned connection, read, write, browse and subscription service closure.
+# S119 / ADR-0034: pinned services and custom structure metadata.
 protocol = "opcua"
 output = "crates/stonecrab/src/opcua"
 support_module = "crate::codec"
@@ -8,7 +8,7 @@ types = [
   "ExtensionObjectDefinition", "ApplicationType", "MessageSecurityMode",
   "SecurityTokenRequestType", "TimestampsToReturn", "UserTokenType",
   "OpcuaStatusCode", "AttributeId", "BrowseDirection", "NodeClass", "MonitoringMode",
-  "FilterOperator",
+  "FilterOperator", "StructureType",
 ]
 
 [cases]
@@ -32,6 +32,7 @@ ExtensionObjectDefinition = [
   "SimpleAttributeOperand", "ElementOperand", "LiteralOperand",
   "ContentFilterElement", "ContentFilter", "EventFilter",
   "EventFieldList", "EventNotificationList",
+  "StructureDefinition", "StructureField",
 ]
 
 [external]

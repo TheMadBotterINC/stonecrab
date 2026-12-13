@@ -42,6 +42,8 @@ pub(super) mod security_token_request_type;
 pub(super) mod signature_data;
 pub(super) mod signed_software_certificate;
 pub(super) mod simple_attribute_operand;
+pub(super) mod structure_field;
+pub(super) mod structure_type;
 pub(super) mod subscription_acknowledgement;
 pub(super) mod timestamps_to_return;
 pub(super) mod user_token_policy;

@@ -342,13 +342,23 @@ mod tests {
                 );
             }
         }
-        for namespace in [0, 2] {
-            let id = ExpandedNodeId::local(NodeId::numeric(namespace, 101));
+        // EnumDefinition is disabled. StructureDefinition and StructureField
+        // in a custom namespace are unrelated to their standard encodings.
+        for (namespace, number) in [(0, 102), (2, 101), (2, 103)] {
+            let id = ExpandedNodeId::local(NodeId::numeric(namespace, number));
             let body = UaByteString::new(vec![1, 2, 3]);
             assert_eq!(
                 binary_body(&id, body.clone(), Depth::new()).unwrap(),
                 ExtensionBody::Raw(body)
             );
+        }
+        for number in [101, 103] {
+            let id = ExpandedNodeId::local(NodeId::numeric(0, number));
+            let body = UaByteString::new(vec![0, 0, 0]);
+            assert!(matches!(
+                binary_body(&id, body, Depth::new()),
+                Err(ParseError::Truncated { .. })
+            ));
         }
         let mut id = ExpandedNodeId::local(NodeId::numeric(0, 321));
         let body = UaByteString::new(vec![0; 4]);

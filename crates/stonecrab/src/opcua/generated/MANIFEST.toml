@@ -41,6 +41,7 @@ types = [
   "NodeClass",
   "OpcuaStatusCode",
   "SecurityTokenRequestType",
+  "StructureType",
   "TimestampsToReturn",
   "UserTokenType",
 ]
@@ -100,6 +101,8 @@ ExtensionObjectDefinition = [
   "SignedSoftwareCertificate",
   "SimpleAttributeOperand",
   "StatusChangeNotification",
+  "StructureDefinition",
+  "StructureField",
   "SubscriptionAcknowledgement",
   "UserNameIdentityToken",
   "UserTokenPolicy",
