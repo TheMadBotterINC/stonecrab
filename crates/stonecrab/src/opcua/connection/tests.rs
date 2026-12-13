@@ -1400,7 +1400,7 @@ fn opcua_close_admission_prevents_an_expired_session_from_starting_recovery() {
 #[path = "reconnect_tests.rs"]
 mod reconnect_tests;
 
-async fn next_change(stream: &mut crate::Subscription, tag: &str) -> PlcValue {
+async fn next_notification(stream: &mut crate::Subscription, tag: &str) -> crate::ReadItem {
     let next = tokio::time::timeout(Duration::from_secs(6), stream.recv())
         .await
         .unwrap()
@@ -1408,6 +1408,11 @@ async fn next_change(stream: &mut crate::Subscription, tag: &str) -> PlcValue {
     let item =
         next.unwrap_or_else(|| panic!("Publish stopped for {tag}: {:?}", stream.end_reason()));
     assert_eq!(item.tag().as_str(), tag);
+    item
+}
+
+async fn next_change(stream: &mut crate::Subscription, tag: &str) -> PlcValue {
+    let item = next_notification(stream, tag).await;
     assert_eq!(item.status().unwrap().code(), 0);
     assert!(item.source_time().is_some() && item.server_time().is_some());
     item.outcome().as_ref().unwrap().clone()
@@ -1609,5 +1614,115 @@ async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
         crate::LossCounters::default()
     );
     assert_no_subscriptions(&session, deadline(), &cancel).await;
+    connection.close().await.unwrap();
+}
+
+async fn native_stream(
+    kind: crate::SubscriptionKind,
+    name: &str,
+    address: &str,
+) -> (Box<dyn Connection>, crate::Subscription) {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let connection = driver
+        .connect(driver.parse_config(&uri).unwrap())
+        .await
+        .unwrap();
+    let request = crate::SubscribeRequest::builder(
+        connection.limits(),
+        kind,
+        crate::QueuePolicy::Backpressure,
+    )
+    .tag(Tag::new(
+        TagId::new(name).unwrap(),
+        Arc::new(OpcuaAddress::parse(address).unwrap()),
+    ))
+    .build()
+    .unwrap();
+    let stream = connection.subscribe(request).await.unwrap();
+    assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
+    assert!(stream.refused().is_empty(), "{:?}", stream.refused());
+    (connection, stream)
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+// covers: OPCUA-OP-SUBSCRIBE-CYCLIC, OPCUA-SUB-CYCLIC-EMIT
+async fn opcua_interop_cyclic_rereports_a_constant_node() {
+    let (connection, mut stream) = native_stream(
+        crate::SubscriptionKind::Cyclic(Duration::from_millis(250)),
+        "constant",
+        "ns=1;s=scalar/Int32;DINT",
+    )
+    .await;
+    // Only the first sample can come from a change to this immutable value.
+    let first = next_notification(&mut stream, "constant").await;
+    assert_eq!(
+        first.outcome().as_ref().unwrap(),
+        &PlcValue::I32(-123_456_789)
+    );
+    assert!(first.source_time().is_some() && first.server_time().is_some());
+    assert_eq!(first.status().unwrap().code(), 0);
+    for _ in 0..3 {
+        let repeated = next_notification(&mut stream, "constant").await;
+        assert_eq!(
+            repeated.outcome().as_ref().unwrap(),
+            first.outcome().as_ref().unwrap()
+        );
+        assert_eq!(repeated.status().unwrap().code(), 0);
+        assert_eq!(repeated.sampled_at(), first.sampled_at());
+        assert_eq!(repeated.source_time(), first.source_time());
+        assert_eq!(repeated.server_time(), first.server_time());
+    }
+    assert_eq!(
+        stream.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+// covers: OPCUA-OP-SUBSCRIBE-EVENT, OPCUA-SUB-EVENT-MAPPING
+async fn opcua_interop_event_subscription_receives_the_test_event() {
+    let (connection, mut stream) = native_stream(
+        crate::SubscriptionKind::Event,
+        "events",
+        "ns=1;s=events/Source|Severity=1,Message=1",
+    )
+    .await;
+    let mut previous = 0;
+    for _ in 0..2 {
+        let item = next_notification(&mut stream, "events").await;
+        assert!(item.status().is_none());
+        let PlcValue::Struct(event) = item.outcome().as_ref().unwrap() else {
+            panic!("expected an ordered event structure")
+        };
+        let [
+            (severity, PlcValue::U16(500)),
+            (message, PlcValue::Struct(localized)),
+        ] = event.fields()
+        else {
+            panic!("unexpected event fields: {event:?}")
+        };
+        assert_eq!(
+            (severity.as_str(), message.as_str()),
+            ("Severity", "Message")
+        );
+        assert_eq!(
+            localized.get("locale"),
+            Some(&PlcValue::String("en-US".to_owned()))
+        );
+        let Some(PlcValue::String(text)) = localized.get("text") else {
+            panic!("expected a localized event message")
+        };
+        let tick = text.strip_prefix("tick ").unwrap().parse::<u32>().unwrap();
+        assert!(tick > previous);
+        previous = tick;
+    }
+    assert_eq!(
+        stream.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
     connection.close().await.unwrap();
 }

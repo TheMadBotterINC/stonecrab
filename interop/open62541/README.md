@@ -352,7 +352,7 @@ sequence wrap and forced delayed old-token overlap remain independently UNVERIFI
 
 ### Typed browse and data change checks
 
-The gate selects exactly 23 tests. The S113 public browse case walks the Interop
+The gate selects exactly 25 tests. The S113 public browse case walks the Interop
 namespace, verifies typed addresses, access and array dimensions, then reads every
 variable through the discovered address. Unsupported wire types return per-item
 errors. A separate Objects walk checks truncation under a one-node budget.
@@ -374,3 +374,11 @@ channel lifetime. Only the receivers drive renewal during that interval.
 The test then awaits `unsubscribe_and_wait()` on both survivors. A direct Publish
 on the same Session must return `BadNoSubscription` before CloseSession. This checks
 that the peer released all three subscriptions, including the dropped stream.
+
+S118 exercises the public `Connection::subscribe` API on two further anonymous
+None sessions. `opcua_interop_cyclic_rereports_a_constant_node` requests a
+250 ms cycle and receives the same immutable Int32 four times with its original
+status and timestamps. `opcua_interop_event_subscription_receives_the_test_event`
+selects `Severity` before `Message` on `events/Source`. It checks both fields
+in that order on two events, including severity 500, locale `en-US` and increasing
+`tick N` messages. Both tests await subscription deletion before closing.
