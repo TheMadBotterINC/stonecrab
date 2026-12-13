@@ -247,6 +247,7 @@ impl Device {
     ) -> impl FnMut(&[u8]) -> library::testkit::Reaction + Send + 'static + use<> {
         let device = self.clone();
         let mut sequence = 41_u32;
+        let mut monitored = None;
         move |bytes| {
             use library::{ByteOrder, codec::BoundedReader, testkit::Reaction};
             let little = ByteOrder::LittleEndian;
@@ -390,12 +391,112 @@ impl Device {
                     drop(state);
                     write_response(request, &vec![0; usize::try_from(count).unwrap()])
                 }
+                787 | 751 | 826 | 847 => {
+                    if service == 826
+                        && let Some(fault) = device.0.lock().unwrap().faults.pop_front()
+                    {
+                        assert!(matches!(fault, Fault::Disconnect));
+                        return Reaction::Close;
+                    }
+                    reader
+                        .read_bytes(29, 29)
+                        .expect("request header with short token");
+                    subscription_response(request, service, &mut reader, &mut monitored)
+                }
                 _ => panic!("unexpected service {service}"),
             };
             sequence = sequence.checked_add(1).expect("sequence");
             Reaction::Reply(message(sequence, request, 17, 29, &body))
         }
     }
+}
+
+// One subscription per session for the public contract. Use the client's
+// actual handle for the accepted item, even when a refused node precedes it.
+fn subscription_response(
+    request: u32,
+    service: u16,
+    reader: &mut library::codec::BoundedReader<'_>,
+    monitored: &mut Option<u32>,
+) -> Vec<u8> {
+    use library::ByteOrder::LittleEndian as LE;
+    const ID: u32 = 9;
+    let mut body = [
+        vec![1, 0],
+        service.checked_add(3).unwrap().to_le_bytes().to_vec(),
+        response_header(request, 0),
+    ]
+    .concat();
+    match service {
+        787 => {
+            assert!(monitored.is_none(), "previous subscription still active");
+            body.extend(ID.to_le_bytes());
+            body.extend(50_f64.to_le_bytes());
+            body.extend(12000_u32.to_le_bytes());
+            body.extend(5_u32.to_le_bytes());
+        }
+        751 => {
+            assert_eq!(reader.read_u32(LE).unwrap(), ID);
+            assert_eq!(reader.read_u32(LE).unwrap(), 2, "both timestamps");
+            assert_eq!(reader.read_i32(LE).unwrap(), 2, "two monitored items");
+            body.extend(2_i32.to_le_bytes());
+            for node in [65535_u16, 42] {
+                assert_eq!(reader.read_bytes(2, 2).unwrap(), [1, 2], "ns=2 numeric");
+                assert_eq!(reader.read_u16(LE).unwrap(), node);
+                reader
+                    .read_bytes(14, 14)
+                    .expect("attribute, range, encoding");
+                assert_eq!(reader.read_u32(LE).unwrap(), 2, "Reporting");
+                let handle = reader.read_u32(LE).unwrap();
+                reader
+                    .read_bytes(16, 16)
+                    .expect("sampling, filter and queue");
+                if node == 42 {
+                    *monitored = Some(handle);
+                    body.extend(0_u32.to_le_bytes());
+                } else {
+                    body.extend(0x8034_0000_u32.to_le_bytes());
+                }
+                body.extend(u32::from(node).to_le_bytes());
+                body.extend(50_f64.to_le_bytes());
+                body.extend(1_u32.to_le_bytes());
+                body.extend([0; 3]); // no filter result
+            }
+            reader.expect_eof().unwrap();
+            body.extend((-1_i32).to_le_bytes());
+        }
+        826 => {
+            let handle = monitored.expect("active monitored item");
+            let notification = [
+                1_i32.to_le_bytes().to_vec(),
+                handle.to_le_bytes().to_vec(),
+                int32_value(42, 0),
+                (-1_i32).to_le_bytes().to_vec(),
+            ]
+            .concat();
+            body.extend(ID.to_le_bytes());
+            body.extend([0; 5]); // no available sequences, no more notifications
+            body.extend(1_u32.to_le_bytes());
+            body.extend(12_i64.to_le_bytes());
+            body.extend(1_i32.to_le_bytes());
+            body.extend([1, 0, 0x2b, 3, 1]); // DataChangeNotification
+            body.extend(i32::try_from(notification.len()).unwrap().to_le_bytes());
+            body.extend(notification);
+            body.extend(0_i32.to_le_bytes());
+            body.extend((-1_i32).to_le_bytes());
+        }
+        847 => {
+            assert_eq!(reader.read_i32(LE).unwrap(), 1);
+            assert_eq!(reader.read_u32(LE).unwrap(), ID);
+            reader.expect_eof().unwrap();
+            monitored.take().expect("deleting a live subscription");
+            body.extend(1_i32.to_le_bytes());
+            body.extend(0_u32.to_le_bytes());
+            body.extend((-1_i32).to_le_bytes());
+        }
+        _ => panic!("unexpected subscription service {service}"),
+    }
+    body
 }
 
 pub(super) fn write_response(handle: u32, statuses: &[u32]) -> Vec<u8> {

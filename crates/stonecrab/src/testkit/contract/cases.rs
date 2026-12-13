@@ -231,6 +231,17 @@ impl Env<'_> {
         self.open_with(self.config()?).await
     }
 
+    // These checks observe scheduled reads or assume a cyclic tick. A native
+    // subscription can deliver device notifications without either.
+    async fn open_polling(&self) -> Step<Box<dyn Connection>> {
+        let connection = self.open().await?;
+        if connection.capabilities().subscribe != SubscriptionMode::Polling {
+            release(connection).await;
+            return skip("this case requires a polling subscription");
+        }
+        Ok(connection)
+    }
+
     async fn open_with(&self, config: ConnectionConfig) -> Step<Box<dyn Connection>> {
         let connection = self.driver.connect(config).await.must("connecting")?;
         ensure_eq(
@@ -1521,7 +1532,7 @@ const fn times(interval: Duration, ticks: u32) -> Duration {
 
 async fn subscribe_cyclic(env: &Env<'_>) -> Check {
     let (_, interval) = env.tick()?;
-    let connection = env.open().await?;
+    let connection = env.open_polling().await?;
     let kind = SubscriptionKind::Cyclic(interval);
     let request = env.subscribe_request(&*connection, &[A], kind, QueuePolicy::Backpressure)?;
     let mut subscription = connection
@@ -1576,7 +1587,7 @@ async fn subscribe_cyclic(env: &Env<'_>) -> Check {
 // A device whose value moves at every read delivers every reading; one whose value holds
 // delivers the first and then nothing, while the reads go on.
 async fn subscribe_changes(env: &Env<'_>) -> Check {
-    let connection = env.open().await?;
+    let connection = env.open_polling().await?;
     let kind = SubscriptionKind::ChangeOfState;
     let request = env.subscribe_request(&*connection, &[A], kind, QueuePolicy::DropOldest)?;
     let mut subscription = connection
@@ -1617,10 +1628,7 @@ async fn subscribe_changes(env: &Env<'_>) -> Check {
 }
 
 async fn subscribe_event(env: &Env<'_>) -> Check {
-    let connection = env.open().await?;
-    if connection.capabilities().subscribe != SubscriptionMode::Polling {
-        return skip("the connection does not poll; a native one may deliver events");
-    }
+    let connection = env.open_polling().await?;
     let state = connection.state();
     let before = env.probe();
     let request = env.subscribe_request(
@@ -1653,7 +1661,7 @@ async fn subscribe_event(env: &Env<'_>) -> Check {
 
 async fn unsubscribe(env: &Env<'_>) -> Check {
     let (_, interval) = env.tick()?;
-    let connection = env.open().await?;
+    let connection = env.open_polling().await?;
     let kind = SubscriptionKind::Cyclic(interval);
     let request = env.subscribe_request(&*connection, &[A], kind, QueuePolicy::DropOldest)?;
     let mut subscription = connection.subscribe(request).await.must("a subscribe")?;
@@ -1690,7 +1698,7 @@ async fn unsubscribe(env: &Env<'_>) -> Check {
 // Two tags, so one event of the first tick is still queued when the connection closes.
 async fn subscribe_close(env: &Env<'_>) -> Check {
     let (_, interval) = env.tick()?;
-    let connection = env.open().await?;
+    let connection = env.open_polling().await?;
     let kind = SubscriptionKind::Cyclic(interval);
     let request = env.subscribe_request(&*connection, &[A, B], kind, QueuePolicy::Backpressure)?;
     let mut subscription = connection.subscribe(request).await.must("a subscribe")?;
@@ -1717,7 +1725,7 @@ async fn subscribe_close(env: &Env<'_>) -> Check {
 // the next read waits for the next tick instead of catching up.
 async fn subscribe_stall(env: &Env<'_>) -> Check {
     let (timeouts, interval) = env.tick()?;
-    let connection = env.open().await?;
+    let connection = env.open_polling().await?;
     let kind = SubscriptionKind::Cyclic(interval);
     let request = env.subscribe_request(&*connection, &[A], kind, QueuePolicy::DropOldest)?;
     let mut subscription = connection.subscribe(request).await.must("a subscribe")?;
