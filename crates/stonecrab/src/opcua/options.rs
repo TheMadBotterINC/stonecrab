@@ -10,6 +10,7 @@
 //! # Compatibility: docs/parity/opcua.md#OPCUA-CFG-BROWSE-MAX-REFERENCES
 //! # Compatibility: docs/parity/opcua.md#OPCUA-CFG-BROWSE-MAX-NODES
 //! # Compatibility: docs/parity/opcua.md#OPCUA-CFG-BROWSE-MAX-DEPTH
+//! # Compatibility: docs/parity/opcua.md#OPCUA-CFG-SUBSCRIPTION-QUEUE
 
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ const MIN_CHANNEL_LIFETIME: &str = "min-channel-lifetime-ms";
 const BROWSE_REFERENCES: &str = "browse-max-references-per-node";
 const BROWSE_NODES: &str = "browse-max-total-nodes";
 const BROWSE_DEPTH: &str = "browse-max-depth";
+const SUBSCRIPTION_QUEUE: &str = "subscription-queue-size";
 /// The largest incoming chunk advertised by Hello.
 const RECEIVE_BUFFER: &str = "encoding.receive-buffer-size";
 const SEND_BUFFER: &str = "encoding.send-buffer-size";
@@ -213,6 +215,7 @@ pub(super) struct OpcuaOptions {
     pub(super) browse_max_references_per_node: u32,
     pub(super) browse_max_total_nodes: u32,
     pub(super) browse_max_depth: u32,
+    pub(super) subscription_queue_size: u32,
     /// The configured receive ceiling before applying `ResourceLimits`.
     pub(super) receive_buffer_size: u32,
     pub(super) send_buffer_size: u32,
@@ -225,6 +228,32 @@ impl DriverOptions for OpcuaOptions {}
 #[cfg(test)]
 mod browse_tests {
     use super::*;
+
+    #[test]
+    fn opcua_config_subscription_queue_size_default_is_1() {
+        let parse = |parameters: &[(String, String)]| {
+            OpcuaOptions::from_parameters("opc.tcp://fake:4840".to_owned(), parameters).unwrap()
+        };
+        assert_eq!(parse(&[]).subscription_queue_size, 1);
+        for size in [0, 1, 2, u32::MAX] {
+            let options = parse(&[(SUBSCRIPTION_QUEUE.to_owned(), size.to_string())]);
+            assert_eq!(options.subscription_queue_size, size);
+            assert_eq!(options.browse_max_depth, 64);
+        }
+    }
+
+    #[test]
+    fn opcua_config_subscription_queue_size_rejects_values_outside_uint32() {
+        for value in ["", "-1", "+1", "4294967296", " 1", "1.0"] {
+            let error = OpcuaOptions::from_parameters(
+                "opc.tcp://fake:4840".to_owned(),
+                &[(SUBSCRIPTION_QUEUE.to_owned(), value.to_owned())],
+            )
+            .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+            assert!(error.to_string().contains(SUBSCRIPTION_QUEUE));
+        }
+    }
 
     #[test]
     fn opcua_browse_limits_accept_zero_and_uint32_without_affecting_other_numeric_options() {
@@ -298,6 +327,7 @@ impl OpcuaOptions {
         let mut browse_max_references_per_node = 65536;
         let mut browse_max_total_nodes = 1_000_000;
         let mut browse_max_depth = 64;
+        let mut subscription_queue_size = 1;
         let mut receive_buffer_size = 65535;
         let mut send_buffer_size = 65535;
         let mut max_message_size = 2_097_152;
@@ -391,13 +421,14 @@ impl OpcuaOptions {
                     }
                 }
                 RECEIVE_BUFFER | SEND_BUFFER | MAX_MESSAGE | MAX_CHUNKS | CHANNEL_LIFETIME
-                | MIN_CHANNEL_LIFETIME | BROWSE_REFERENCES | BROWSE_NODES | BROWSE_DEPTH => {
+                | MIN_CHANNEL_LIFETIME | BROWSE_REFERENCES | BROWSE_NODES | BROWSE_DEPTH
+                | SUBSCRIPTION_QUEUE => {
                     let (minimum, maximum) = if matches!(key.as_str(), RECEIVE_BUFFER | SEND_BUFFER)
                     {
                         (8192, 0x7FFF_FFFF)
                     } else if matches!(
                         key.as_str(),
-                        BROWSE_REFERENCES | BROWSE_NODES | BROWSE_DEPTH
+                        BROWSE_REFERENCES | BROWSE_NODES | BROWSE_DEPTH | SUBSCRIPTION_QUEUE
                     ) {
                         (0, u32::MAX)
                     } else {
@@ -423,6 +454,7 @@ impl OpcuaOptions {
                         BROWSE_REFERENCES => browse_max_references_per_node = size,
                         BROWSE_NODES => browse_max_total_nodes = size,
                         BROWSE_DEPTH => browse_max_depth = size,
+                        SUBSCRIPTION_QUEUE => subscription_queue_size = size,
                         _ => max_chunk_count = size,
                     }
                 }
@@ -462,6 +494,7 @@ impl OpcuaOptions {
             browse_max_references_per_node,
             browse_max_total_nodes,
             browse_max_depth,
+            subscription_queue_size,
             receive_buffer_size,
             send_buffer_size,
             max_message_size,
