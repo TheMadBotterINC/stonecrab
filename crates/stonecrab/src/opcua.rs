@@ -58,6 +58,8 @@ mod service;
 #[cfg(test)]
 mod service_tests;
 mod session;
+#[cfg(all(test, feature = "testkit"))]
+mod subscription;
 mod wire;
 mod write;
 // The framing is written and tested here; the secure channel of slice S90 is its first caller.

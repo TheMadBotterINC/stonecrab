@@ -178,6 +178,8 @@ src/opcua/service.rs
 src/opcua/service_tests.rs
 src/opcua/session/tests.rs
 src/opcua/session.rs
+src/opcua/subscription/tests.rs
+src/opcua/subscription.rs
 src/opcua/value/tests.rs
 src/opcua/value.rs
 src/opcua/wire.rs
