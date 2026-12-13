@@ -175,4 +175,5 @@ fn malformed(reason: &str) -> PlcError {
 }
 
 #[cfg(test)]
+#[cfg(feature = "testkit")]
 mod tests;

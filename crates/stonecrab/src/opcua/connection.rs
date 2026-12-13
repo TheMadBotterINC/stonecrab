@@ -5,6 +5,7 @@
 //! # Compatibility: docs/parity/opcua.md#OPCUA-BROWSE-ENTRY
 //! # Compatibility: docs/parity/opcua.md#OPCUA-BROWSE-WALK
 //! # Compatibility: docs/parity/opcua.md#OPCUA-BROWSE-INTERCEPTOR
+//! # Compatibility: docs/parity/opcua.md#OPCUA-OP-SUBSCRIBE-CHANGE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-READ
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-CLOSE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-LIFE-NO-REACTIVATE
@@ -87,7 +88,7 @@ impl OpcuaConnection {
     }
 
     fn observe_failure(&self) {
-        let wakers = {
+        let (session, wakers) = {
             let mut current = self.session.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(kind) = current.session.lane.failure_kind() else {
                 return;
@@ -96,9 +97,11 @@ impl OpcuaConnection {
                 return;
             }
             let wakers = self.failed(&mut current, ConnectionState::Connected, kind);
+            let session = Arc::clone(&current.session);
             drop(current);
-            wakers
+            (session, wakers)
         };
+        session.end_subscriptions(Some(ErrorKind::Disconnected));
         wake_all(wakers);
     }
 
@@ -139,6 +142,7 @@ impl OpcuaConnection {
             if self.state.current() == ConnectionState::Connected
                 && !session.lane.expired(session.revised_timeout)
             {
+                session.flush_deletes(deadline, cancel).await?;
                 crate::opcua::browse::release_pending(
                     &session,
                     self.clock.as_ref(),
@@ -158,6 +162,7 @@ impl OpcuaConnection {
             let previous = self.state.current();
             if previous == ConnectionState::Connected {
                 if !session.lane.expired(session.revised_timeout) {
+                    session.flush_deletes(deadline, cancel).await?;
                     crate::opcua::browse::release_pending(
                         &session,
                         self.clock.as_ref(),
@@ -178,6 +183,7 @@ impl OpcuaConnection {
                     )
                 };
                 wake_all(wakers);
+                session.end_subscriptions(Some(ErrorKind::Disconnected));
                 session.lane.fail(PlcError::new(
                     ErrorKind::Disconnected,
                     "OPC UA idle channel or session expired",
@@ -254,6 +260,37 @@ impl OpcuaConnection {
             preparation.as_mut().poll(cx)
         })
         .await
+    }
+
+    async fn subscribe_inner(
+        &self,
+        request: crate::SubscribeRequest,
+    ) -> Result<crate::Subscription> {
+        let started = self.clock.now();
+        let result = async {
+            if request.kind() != crate::SubscriptionKind::ChangeOfState {
+                return Err(PlcError::new(
+                    ErrorKind::Unsupported(Operation::Subscribe),
+                    "OPC UA supports change-of-state subscriptions only",
+                ));
+            }
+            for tag in request.items() {
+                crate::opcua::read::node(tag)?;
+            }
+            let default = Deadline::after(started, self.request_timeout)?;
+            let deadline = request.deadline().map_or(default, |d| d.min(default));
+            let cancel = request.cancel().cloned().unwrap_or_default();
+            let session = self.ready(deadline, &cancel).await?;
+            let subscribe = crate::opcua::pump::subscribe(
+                session,
+                Arc::clone(&self.clock),
+                &self.config,
+                request,
+            );
+            crate::opcua::channel::within(self.clock.as_ref(), deadline, &cancel, subscribe).await
+        }
+        .await;
+        result.map_err(|error| self.operation_error(Operation::Subscribe, started, error))
     }
 
     async fn browse_walk(&self, request: crate::BrowseRequest) -> Result<crate::BrowseResponse> {
@@ -663,14 +700,17 @@ impl Connection for OpcuaConnection {
     fn limits(&self) -> ResourceLimits {
         self.limits
     }
+    fn subscribe(&self, request: crate::SubscribeRequest) -> OpFuture<'_, crate::Subscription> {
+        Box::pin(self.subscribe_inner(request))
+    }
     fn browse(&self, request: crate::BrowseRequest) -> OpFuture<'_, crate::BrowseResponse> {
-        Box::pin(self.browse_walk(request))
+        Box::pin(async move { self.current().assist(self.browse_walk(request)).await })
     }
     fn read(&self, request: ReadRequest) -> OpFuture<'_, ReadResponse> {
-        Box::pin(self.read_inner(request))
+        Box::pin(async move { self.current().assist(self.read_inner(request)).await })
     }
     fn write(&self, request: WriteRequest) -> OpFuture<'_, WriteResponse> {
-        Box::pin(self.write_inner(request))
+        Box::pin(async move { self.current().assist(self.write_inner(request)).await })
     }
     fn close(&self) -> OpFuture<'_, ()> {
         Box::pin(self.close_inner())
@@ -685,6 +725,7 @@ struct Release<'a>(&'a OpcuaConnection);
 
 impl Drop for Release<'_> {
     fn drop(&mut self) {
+        self.0.current().end_subscriptions(None);
         self.0.current().lane.fail(PlcError::new(
             ErrorKind::Disconnected,
             "OPC UA connection closed",
@@ -695,6 +736,7 @@ impl Drop for Release<'_> {
 
 impl Drop for OpcuaConnection {
     fn drop(&mut self) {
+        self.current().end_subscriptions(None);
         self.current().lane.fail(PlcError::new(
             ErrorKind::Disconnected,
             "OPC UA connection dropped",
@@ -730,6 +772,7 @@ pub(super) fn capabilities() -> Capabilities {
         read: true,
         write: true,
         browse: true,
+        subscribe: crate::SubscriptionMode::Native,
         ..Capabilities::default()
     }
 }

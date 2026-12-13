@@ -1,12 +1,19 @@
-//! Single-subscription exchange on a dedicated test Session (S115).
+//! Caller-driven native data changes. All subscriptions on a Session share
+//! one bounded Publish exchange, including acknowledgement and renewal.
 //!
-//! The caller owns the Session and closes it with deleteSubscriptions=true.
-//! Keep this path private until session-wide routing and deletion exist.
-//!
+//! # Compatibility: docs/parity/opcua.md#OPCUA-OP-UNSUBSCRIBE
+//! # Compatibility: docs/parity/opcua.md#OPCUA-SUB-ITEM-FAILURE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-SUB-PUBLISH
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-SUBSCRIBE-CHANGE
 
+use std::future::poll_fn;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::task::Poll;
+mod exchange;
+mod registry;
+pub(super) use registry::Hub;
+use registry::Ticket;
 use std::time::{Duration, Instant};
 
 use super::codec::ExtensionBody;
@@ -53,18 +60,41 @@ pub(super) async fn subscribe(
     // Reject invalid requests before creating any server resource.
     let interval = subscription::interval(&request);
     let mut nodes = subscription::nodes(&request, options.subscription_queue_size, interval)?;
+    if limits.max_pending_requests().get() < 2 {
+        return Err(PlcError::new(
+            ErrorKind::ResourceLimit,
+            "native Publish needs a second lane slot",
+        ));
+    }
+    session.flush_deletes(deadline, &cancel).await?;
     let token = &session.authentication_token;
+    let mut reservation =
+        session
+            .pump
+            .reserve(&session, nodes.len(), limits.max_items_per_request().get())?;
+    for node in &mut nodes {
+        let handle = &mut node.requested_parameters.client_handle;
+        *handle = handle.saturating_add(reservation.base);
+    }
     let reply = session
-        .lane
-        .exchange_until(
+        .assist(session.lane.exchange_tracked(
             token,
             787,
             |header| subscription::create(header, interval),
             deadline,
             &cancel,
-        )
-        .await?;
-    let (id, revised) = subscription::created(reply)?;
+            Some(&reservation.transmitted),
+        ))
+        .await
+        .and_then(subscription::created);
+    if reply
+        .as_ref()
+        .is_err_and(|error| error.kind() == ErrorKind::DeviceException)
+    {
+        reservation.transmitted.store(false, Ordering::Release);
+    }
+    let (id, revised) = reply?;
+    reservation.created(id)?;
     // Reuse the validated nodes. Only inherited sampling follows the revision.
     if revised != interval {
         for (node, tag) in nodes.iter_mut().zip(request.items()) {
@@ -78,16 +108,25 @@ pub(super) async fn subscribe(
         }
     }
     let response = session
-        .lane
-        .exchange_until(
+        .assist(session.lane.exchange_until(
             token,
             751,
             |header| subscription::monitored(header, id, nodes),
             deadline,
             &cancel,
-        )
-        .await?;
-    let results = subscription::accepted(response, request.items().len())?;
+        ))
+        .await
+        .and_then(|reply| subscription::accepted(reply, request.items().len()));
+    let results = match response {
+        Ok(results) => results,
+        Err(problem) => {
+            drop(reservation);
+            // The primary setup error takes precedence. If the deadline or
+            // cancellation prevents cleanup, the next Session caller resumes it.
+            let _cleanup = session.flush_deletes(deadline, &cancel).await;
+            return Err(problem);
+        }
+    };
     let (sender, mut receiver) = SubscriptionSender::native(request.queue(), limits);
     let mut tags = Vec::with_capacity(results.len());
     for (tag, result) in request.items().iter().zip(results) {
@@ -103,67 +142,60 @@ pub(super) async fn subscribe(
         }
     }
     if tags.iter().all(Option::is_none) {
+        drop(reservation);
+        session.flush_deletes(deadline, &cancel).await?;
         return Ok(receiver);
     }
-    let mut stream = Stream {
+    let stream = Stream {
         id,
         revised,
         tags,
-        first_handle: 1,
+        first_handle: reservation.base.saturating_add(1),
         last: None,
         acknowledge: None,
     };
-    // A dropped recv suspends this same Publish. Never resubmit its acknowledgement.
+    reservation.install(stream, sender)?;
+    let ticket = Ticket {
+        session: Arc::clone(&session),
+        id,
+    };
+    let gate = Gate::new();
+    let producer = Arc::clone(&gate);
     let running = Box::pin(async move {
-        let cancel = CancellationToken::new();
-        loop {
-            if let Err(error) = stream
-                .publish(&session, clock.as_ref(), &cancel, &sender)
-                .await
-            {
-                sender.end(error.kind());
-                return;
+        let mut listener = ticket.session.pump.listen();
+        poll_fn(|cx| {
+            if producer.abandoned() {
+                listener.clear();
+                producer.end();
+                return Poll::Pending;
             }
-            // Give the consumer a turn even when a peer replies immediately to each keep-alive.
-            crate::future::yield_now().await;
-        }
+            producer.begin();
+            listener.register(cx.waker());
+            let pump = &ticket.session.pump;
+            if pump.lock().routes.contains_key(&id) {
+                ticket.session.step(true, cx);
+            }
+            if pump.lock().routes.contains_key(&id) {
+                Poll::Pending
+            } else {
+                producer.end();
+                Poll::Ready(())
+            }
+        })
+        .await;
+        drop(listener);
+        drop(ticket);
     });
-    Ok(receiver.driven_by(running, Gate::new()))
+    let cleanup = Box::pin(async move {
+        let deadline = Deadline::after(clock.now(), session.request_timeout)?;
+        session
+            .flush_deletes(deadline, &CancellationToken::new())
+            .await
+    });
+    Ok(receiver.driven_by(running, gate).with_cleanup(cleanup))
 }
 
 impl Stream {
-    async fn publish(
-        &mut self,
-        session: &Session,
-        clock: &dyn Clock,
-        cancel: &CancellationToken,
-        sender: &SubscriptionSender,
-    ) -> Result<()> {
-        let wait = self.revised.saturating_mul(10);
-        let deadline = Deadline::after(clock.now(), wait)?;
-        let ack = self.acknowledge.take().map(|sequence_number| {
-            vec![SubscriptionAcknowledgement {
-                subscription_id: self.id,
-                sequence_number,
-            }]
-        });
-        let sent_ack = ack.is_some();
-        let reply = session
-            .lane
-            .exchange_until(
-                &session.authentication_token,
-                826,
-                |request_header| Service::PublishRequest {
-                    request_header,
-                    subscription_acknowledgements: ack,
-                },
-                deadline,
-                cancel,
-            )
-            .await?;
-        self.deliver(reply, sent_ack, clock.now(), sender).await
-    }
-
     async fn deliver(
         &mut self,
         reply: Service,
@@ -279,6 +311,12 @@ fn malformed(reason: &str) -> PlcError {
 }
 
 #[cfg(test)]
+#[cfg(feature = "testkit")]
 mod delivery_tests;
 #[cfg(test)]
+#[cfg(feature = "testkit")]
 mod tests;
+
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+mod renewal_tests;

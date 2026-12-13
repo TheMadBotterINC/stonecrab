@@ -58,7 +58,6 @@ mod service;
 #[cfg(test)]
 mod service_tests;
 mod session;
-#[cfg(all(test, feature = "testkit"))]
 mod subscription;
 mod wire;
 mod write;
@@ -78,7 +77,6 @@ mod options;
 #[cfg(test)]
 #[path = "../tests/support/opcua_pki.rs"]
 mod pki;
-#[cfg(all(test, feature = "testkit"))]
 mod pump;
 mod read;
 mod value;

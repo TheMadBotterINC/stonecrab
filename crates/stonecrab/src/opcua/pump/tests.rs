@@ -92,12 +92,12 @@ fn builder(count: usize) -> crate::SubscribeRequestBuilder {
     builder
 }
 
-fn request(count: usize) -> SubscribeRequest {
+pub(super) fn request(count: usize) -> SubscribeRequest {
     builder(count).build().unwrap()
 }
 
 // Independent little-endian bodies exercise admission, correlation and decoding.
-fn create(handle: u32, interval: f64) -> Reaction {
+pub(super) fn create(handle: u32, interval: f64) -> Reaction {
     Reaction::Reply(
         [
             vec![1, 0, 0x16, 3],
@@ -111,7 +111,7 @@ fn create(handle: u32, interval: f64) -> Reaction {
     )
 }
 
-fn monitored(handle: u32, statuses: &[u32]) -> Reaction {
+pub(super) fn monitored(handle: u32, statuses: &[u32]) -> Reaction {
     let mut body = [
         vec![1, 0, 0xf2, 2],
         response_header(handle, 0),
@@ -132,7 +132,21 @@ fn monitored(handle: u32, statuses: &[u32]) -> Reaction {
     Reaction::Reply(body)
 }
 
-fn publish(handle: u32) -> Reaction {
+fn deletion(handle: u32, ids: Option<Vec<u32>>) -> Reaction {
+    assert_eq!(ids.unwrap(), [9]);
+    Reaction::Reply(
+        [
+            vec![1, 0, 0x52, 3],
+            response_header(handle, 0),
+            1_i32.to_le_bytes().to_vec(),
+            0_u32.to_le_bytes().to_vec(),
+            (-1_i32).to_le_bytes().to_vec(),
+        ]
+        .concat(),
+    )
+}
+
+pub(super) fn publish(handle: u32) -> Reaction {
     // Advertise sequences 3 and 4, deliver only 4, for the second client handle.
     let mut body = [vec![1, 0, 0x3d, 3], response_header(handle, 0)].concat();
     for value in [9_u32, 2, 3, 4] {
@@ -159,6 +173,7 @@ fn publish(handle: u32) -> Reaction {
     clippy::wildcard_enum_match_arm,
     reason = "the scripted peer rejects all other generated services"
 )]
+// covers: OPCUA-LIFE-TIMEOUTS / OPCUA-DIV-PUBLISH-ACK
 fn opcua_only_received_sequence_numbers_are_acknowledged() {
     let rig = Rig::new(|service| match service {
         Service::CreateSubscriptionRequest { request_header, .. } => {
@@ -226,9 +241,14 @@ fn opcua_all_refused_monitored_items_do_not_start_publish() {
         Service::CreateMonitoredItemsRequest { request_header, .. } => {
             monitored(request_header.request_handle, &[0x801F_0000])
         }
+        Service::DeleteSubscriptionsRequest {
+            request_header,
+            subscription_ids,
+        } => deletion(request_header.request_handle, subscription_ids),
         _ => panic!("no accepted items"),
     });
     let mut stream = rig.start(request(1)).unwrap();
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
     assert_eq!(stream.refused().len(), 1);
     assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
     assert_eq!(stream.end_reason(), None);
@@ -245,6 +265,20 @@ fn opcua_subscription_setup_honors_configuration_limits_and_device_failure() {
     assert_eq!(
         rig.start(request(1)).unwrap_err().kind(),
         ErrorKind::DeviceException
+    );
+    rig.config = ConnectionConfig::builder("opcua", rig.config.endpoint().clone())
+        .driver_options(Arc::clone(rig.config.driver_options().unwrap()))
+        .limits(
+            ResourceLimits::builder()
+                .max_pending_requests(1)
+                .build()
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    assert_eq!(
+        rig.start(request(1)).unwrap_err().kind(),
+        ErrorKind::ResourceLimit
     );
     rig.config = ConnectionConfig::builder("opcua", rig.config.endpoint().clone())
         .limits(
@@ -311,6 +345,10 @@ fn opcua_a_revised_interval_preserves_explicit_and_fastest_sampling() {
             );
             Reaction::Reply(service_fault(request_header.request_handle, 0x8001_0000))
         }
+        Service::DeleteSubscriptionsRequest {
+            request_header,
+            subscription_ids,
+        } => deletion(request_header.request_handle, subscription_ids),
         _ => panic!("no publish after a setup failure"),
     });
     let mut request = builder(1);
@@ -336,5 +374,115 @@ fn opcua_a_revised_interval_preserves_explicit_and_fastest_sampling() {
         rig.start(request.build().unwrap()).unwrap_err().kind(),
         ErrorKind::DeviceException
     );
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the scripted peer rejects all other generated services"
+)]
+fn active(mut respond: impl FnMut(Service) -> Reaction + Send + 'static) -> (Rig, Subscription) {
+    let rig = Rig::new(move |service| match service {
+        Service::CreateSubscriptionRequest { request_header, .. } => {
+            create(request_header.request_handle, 50.0)
+        }
+        Service::CreateMonitoredItemsRequest { request_header, .. } => {
+            monitored(request_header.request_handle, &[0, 0])
+        }
+        other => respond(other),
+    });
+    let stream = rig.start(request(2)).unwrap();
+    (rig, stream)
+}
+
+#[test]
+fn opcua_publish_service_faults_end_the_stream_without_breaking_the_lane() {
+    for (status, kind) in [
+        (0x8078_0000, ErrorKind::Backpressure),
+        (0x8028_0000, ErrorKind::DeviceException),
+        (0x8001_0000, ErrorKind::DeviceException),
+    ] {
+        let (rig, mut stream) = active(move |service| {
+            let Service::PublishRequest { request_header, .. } = service else {
+                let Service::DeleteSubscriptionsRequest { request_header, .. } = service else {
+                    panic!("unexpected request");
+                };
+                // The peer can have expired the subscription before cleanup.
+                return Reaction::Reply(service_fault(request_header.request_handle, 0x8028_0000));
+            };
+            Reaction::Reply(service_fault(request_header.request_handle, status))
+        });
+        assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+        assert_eq!(stream.end_reason(), Some(kind));
+        block_on_with(&rig.clock, stream.unsubscribe_and_wait()).unwrap();
+        assert!(!rig.session.lane.is_failed());
+        assert_eq!(rig.calls.load(Ordering::Relaxed), 4);
+    }
+}
+
+#[test]
+fn opcua_publish_outstanding_requests_are_bounded_even_after_receive_cancellation() {
+    let (rig, mut stream) = active(|service| {
+        assert!(matches!(service, Service::PublishRequest { .. }));
+        Reaction::Silence
+    });
+    for _ in 0..8 {
+        assert!(crate::testkit::poll_once(&mut stream.recv()).is_pending());
+        assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+    }
+    let start = rig.clock.now();
+    assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+    assert_eq!(stream.end_reason(), Some(ErrorKind::Timeout));
+    assert_eq!(
+        rig.clock.now().duration_since(start),
+        Duration::from_millis(500)
+    );
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn opcua_session_expiry_ends_the_stream_without_a_publish() {
+    let (rig, mut stream) = active(|_| panic!("expired Session"));
+    rig.clock.advance(rig.session.revised_timeout);
+    assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+    assert_eq!(stream.end_reason(), Some(ErrorKind::Disconnected));
     assert_eq!(rig.calls.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn opcua_cleanup_returns_the_failure_when_the_peer_does_not_acknowledge_delete() {
+    let (rig, stream) = active(|service| {
+        assert!(matches!(
+            service,
+            Service::DeleteSubscriptionsRequest { .. }
+        ));
+        Reaction::Close
+    });
+    let err = block_on_with(&rig.clock, stream.unsubscribe_and_wait()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Disconnected);
+    assert!(rig.session.lane.is_failed());
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn opcua_a_contended_pump_reschedules_cleanup_without_sending_twice() {
+    let (rig, stream) = active(|service| {
+        let Service::DeleteSubscriptionsRequest {
+            request_header,
+            subscription_ids,
+        } = service
+        else {
+            panic!("unexpected request");
+        };
+        deletion(request_header.request_handle, subscription_ids)
+    });
+    let locked = rig.session.pump.engine.try_lock().unwrap();
+    let mut cleanup = Box::pin(stream.unsubscribe_and_wait());
+    let wake = crate::testkit::CountingWaker::new();
+    assert!(crate::testkit::poll_once_with(&mut cleanup, &wake.waker()).is_pending());
+    assert!(wake.count() > 0);
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 2);
+    drop(locked);
+    block_on_with(&rig.clock, cleanup).unwrap();
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
 }
