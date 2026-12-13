@@ -342,3 +342,30 @@ fn opcua_late_publish_is_discarded_only_for_ids_known_to_that_flight() {
     drain(&mut engine, hub);
     expect_value(&mut remaining, 8, sampled);
 }
+
+#[test]
+fn opcua_setup_cancelled_while_a_publish_is_deferred_cannot_fail_another_route() {
+    let session = super::super::registry::tests::session();
+    let hub = &session.pump;
+    let mut engine = Engine::default();
+    let mut cx = Context::from_waker(Waker::noop());
+    let _other = register(hub, 9, 36);
+    let mut setup = hub.reserve(&session, 1, 2).unwrap();
+    setup.created(8).unwrap();
+    engine
+        .route(hub, publish(8, 1, &[(1, 3)]), session.clock.now())
+        .unwrap();
+    assert!(engine.deferred.is_some());
+    drop(setup);
+    assert!(hub.lock().deleting.remove(&8));
+    engine.advance(&session, false, &mut cx).unwrap();
+    assert!(engine.deferred.is_none());
+    assert!(hub.lock().routes.contains_key(&9));
+
+    // Drop the last route just before attempting the next Publish.
+    hub.remove(9, None);
+    engine.start(&session).unwrap();
+    assert!(engine.publish.is_none());
+    assert!(hub.lock().deleting.contains(&9));
+    assert!(!session.lane.is_failed());
+}

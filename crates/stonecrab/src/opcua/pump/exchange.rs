@@ -232,6 +232,11 @@ impl Engine {
                 });
             }
         }
+        // The final receiver can be dropped between the idle check and
+        // acquiring the registry lock above. There is no timeout to compute.
+        if self.in_flight.is_empty() {
+            return Ok(());
+        }
         let clock = Arc::clone(&session.clock);
         let lane = Arc::clone(&session.lane);
         let token = session.authentication_token.clone();
@@ -290,7 +295,9 @@ impl Engine {
         };
         let mut registry = hub.lock();
         if registry.creating.contains(&id) || self.delivering.contains_key(&id) {
-            // One pending batch per receiver plus at most one extra wire reply.
+            // A new subscription can be created after this Publish was sent,
+            // then deleted while this one extra wire reply is deferred.
+            self.in_flight.insert(id);
             self.deferred = Some((reply, sampled));
             return Ok(());
         }
