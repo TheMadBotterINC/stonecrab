@@ -7,8 +7,8 @@ interop-opcua` build it, run the checks below against it and keep the evidence. 
 `mise run interop`, which stays the Modbus TCP peers, until the peer has proved stable. S90 adds an ignored Stonecrab channel test: HEL/ACK, policy-None OPN Issue,
 CLO without awaiting a response, and request/sequence counter handoff to the lane.
 S91/S92 also verify public anonymous None session connect/read/close. S105 adds an OPN-only
-Basic256Sha256 SIGN and SIGN_ENCRYPT probe with ephemeral client/server PKI. All ten
-selected Stonecrab tests run; this does not claim a secure session or protected Read.
+Basic256Sha256 SIGN and SIGN_ENCRYPT probe with ephemeral client/server PKI. Later
+checks cover secure sessions, protected reads and writes, browse and subscriptions.
 The harness exports STONECRAB_INTEROP_OPEN62541_PKI_DIR only for the duration of the run.
 
 ## First-party statement and provenance
@@ -222,8 +222,7 @@ a few minutes natively and longer under emulation.
 `interop.sh tests` runs the ignored unit test
 `opcua::channel::tests::opcua_interop_peer_answers_hello_and_opens_a_none_channel`.
 S91 also runs `opcua::session::tests::opcua_interop_connects_and_closes_with_policy_none`
-through the public driver/registry API. The nextest filter must select exactly seven tests
-(`EXPECTED_TESTS=7`). `run` and hosted CI
+through the public driver/registry API. `run` and hosted CI
 execute it after the in-image checks and PKI step and retain `nextest.txt` beside the
 existing image identity/check/server evidence. The script supplies
 `STONECRAB_INTEROP_OPEN62541=opcua://127.0.0.1:<port>?security-policy=NONE`.
@@ -307,7 +306,7 @@ sizes and sequence wrap remain independently UNVERIFIED.
 
 ### S107 remaining policies
 
-The gate selects exactly 14 tests. Separate public-driver tests exercise
+The S107 gate selected 14 tests. Separate public-driver tests exercise
 Aes128_Sha256_RsaOaep and Aes256_Sha256_RsaPss in SIGN and SIGN_ENCRYPT, each with
 discovery on/off, the chunked 10000-item read, write/read-back and close. Certificate,
 empty-trust and None-only-policy refusal cases run under all three modern policies.
@@ -317,7 +316,7 @@ additional PKI exports or peer processes are needed; stop removes the same tempo
 
 ### S108 protected identities
 
-The current gate selects exactly 17 tests. Public username and X.509 credentials
+The S108 gate selected 17 tests. Public username and X.509 credentials
 activate on all three modern policies in SIGN and SIGN_ENCRYPT with discovery on/off.
 Wrong passwords and untrusted user certificates return Authentication. Empty Anonymous
 and UserName userTokenSignature is accepted; X.509 uses a separate user key/proof.
@@ -353,7 +352,7 @@ sequence wrap and forced delayed old-token overlap remain independently UNVERIFI
 
 ### Typed browse and data change checks
 
-The gate selects exactly 22 tests. The S113 public browse case walks the Interop
+The gate selects exactly 23 tests. The S113 public browse case walks the Interop
 namespace, verifies typed addresses, access and array dimensions, then reads every
 variable through the discovered address. Unsupported wire types return per-item
 errors. A separate Objects walk checks truncation under a one-node budget.
@@ -363,5 +362,15 @@ opens a dedicated Session. It requests the counter and a missing node in the
 same subscription. The missing tag must report BadNodeIdUnknown. Two successive
 counter values must increase and carry Good status and both timestamps.
 The receiver drives Publish and the test closes the Session with subscription
-deletion enabled. The Rust path is compiled only for tests with `testkit`.
-Public OPC UA subscriptions still require shared-session routing and deletion.
+deletion enabled.
+
+The S116–S117 test `opcua_interop_three_subscriptions_on_distinct_tags_route_correctly`
+creates three subscriptions on one anonymous None Session. The test receives the
+first values in reverse creation order and checks tag, type, status and timestamps.
+It drops the middle stream (`scalar/Int32`) and concurrently receives increasing
+`counter` and `ServerStatus.CurrentTime` values past the requested two-second
+channel lifetime. Only the receivers drive renewal during that interval.
+
+The test then awaits `unsubscribe_and_wait()` on both survivors. A direct Publish
+on the same Session must return `BadNoSubscription` before CloseSession. This checks
+that the peer released all three subscriptions, including the dropped stream.

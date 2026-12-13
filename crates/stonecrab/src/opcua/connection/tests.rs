@@ -1400,6 +1400,26 @@ fn opcua_close_admission_prevents_an_expired_session_from_starting_recovery() {
 #[path = "reconnect_tests.rs"]
 mod reconnect_tests;
 
+async fn next_change(stream: &mut crate::Subscription, tag: &str) -> PlcValue {
+    let next = tokio::time::timeout(Duration::from_secs(6), stream.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let item =
+        next.unwrap_or_else(|| panic!("Publish stopped for {tag}: {:?}", stream.end_reason()));
+    assert_eq!(item.tag().as_str(), tag);
+    assert_eq!(item.status().unwrap().code(), 0);
+    assert!(item.source_time().is_some() && item.server_time().is_some());
+    item.outcome().as_ref().unwrap().clone()
+}
+
+async fn next_counter(stream: &mut crate::Subscription) -> u32 {
+    let PlcValue::U32(value) = next_change(stream, "counter").await else {
+        panic!("expected UInt32 counter")
+    };
+    value
+}
+
 #[tokio::test]
 #[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
 async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
@@ -1444,22 +1464,148 @@ async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
         .get(&TagId::new("missing").unwrap())
         .unwrap();
     assert_eq!(missing.status().unwrap().code(), 0x8034_0000);
-    let mut values = Vec::new();
-    for _ in 0..2 {
-        let next = tokio::time::timeout(Duration::from_secs(6), stream.recv())
-            .await
-            .unwrap()
-            .unwrap();
-        let item = next.unwrap_or_else(|| panic!("Publish stopped: {:?}", stream.end_reason()));
-        assert_eq!(item.tag().as_str(), "counter");
-        assert_eq!(item.status().unwrap().code(), 0);
-        assert!(item.source_time().is_some() && item.server_time().is_some());
-        let PlcValue::U32(value) = item.outcome().as_ref().unwrap() else {
-            panic!("expected UInt32 counter")
-        };
-        values.push(*value);
-    }
-    assert!(values.first() < values.last());
+    let first = next_counter(&mut stream).await;
+    assert!(next_counter(&mut stream).await > first);
     assert_eq!(stream.unsubscribe(), crate::LossCounters::default());
+    session.close(deadline(), &cancel).await.unwrap();
+}
+
+async fn next_server_time(stream: &mut crate::Subscription) -> crate::PlcDateTime {
+    let PlcValue::DateTime(value) = next_change(stream, "server-time").await else {
+        panic!("expected ServerStatus.CurrentTime")
+    };
+    value
+}
+
+// Ask the peer directly before CloseSession can delete anything. Even a leaked
+// subscription monitoring a constant value would answer Publish with a keep-alive.
+async fn assert_no_subscriptions(
+    session: &Session,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) {
+    use crate::opcua::generated::opcua_status_code::OpcuaStatusCode;
+    use crate::opcua::service::StatusFault;
+    use std::error::Error;
+
+    let result = session
+        .lane
+        .exchange_until(
+            &session.authentication_token,
+            826,
+            |request_header| Service::PublishRequest {
+                request_header,
+                subscription_acknowledgements: None,
+            },
+            deadline,
+            cancel,
+        )
+        .await;
+    let code = match result {
+        Ok(Service::PublishResponse {
+            response_header, ..
+        }) => response_header.service_result.0,
+        Ok(_) => panic!("expected a Publish response or service fault"),
+        Err(error) => {
+            error
+                .source()
+                .and_then(|source| source.downcast_ref::<StatusFault>())
+                .unwrap_or_else(|| panic!("expected BadNoSubscription, got {error}"))
+                .code
+        }
+    };
+    assert_eq!(code, OpcuaStatusCode::BadNoSubscription.value());
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(crate::transport::SystemClock::default());
+    let driver = OpcuaDriver::new().with_clock(Arc::clone(&clock));
+    let config = driver
+        .parse_config(&format!(
+            "{uri}&channel-lifetime-ms=2000&min-channel-lifetime-ms=1"
+        ))
+        .unwrap();
+    let deadline = || Deadline::after(clock.now(), Duration::from_secs(5)).unwrap();
+    let cancel = CancellationToken::new();
+    let session = Arc::new(
+        driver
+            .open_session(&config, deadline(), &cancel)
+            .await
+            .unwrap(),
+    );
+    let subscribe = |name: &str, address: &str| {
+        let request = crate::SubscribeRequest::builder(
+            *config.limits(),
+            crate::SubscriptionKind::ChangeOfState,
+            crate::QueuePolicy::Backpressure,
+        )
+        .tag_with_options(
+            Tag::new(
+                TagId::new(name).unwrap(),
+                Arc::new(OpcuaAddress::parse(address).unwrap()),
+            ),
+            crate::SubscribeOptions::default().with_sampling_interval(Duration::from_millis(200)),
+        )
+        .build()
+        .unwrap();
+        crate::opcua::pump::subscribe(Arc::clone(&session), Arc::clone(&clock), &config, request)
+    };
+    let mut counter = subscribe("counter", "ns=1;s=counter;UDINT").await.unwrap();
+    let mut fixed = subscribe("constant", "ns=1;s=scalar/Int32;DINT")
+        .await
+        .unwrap();
+    let mut time = subscribe("server-time", "ns=0;i=2258;DATE_AND_TIME")
+        .await
+        .unwrap();
+    for stream in [&counter, &fixed, &time] {
+        assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
+        assert!(stream.refused().is_empty(), "{:?}", stream.refused());
+    }
+
+    // Receive in reverse creation order. A Publish can serve any subscription.
+    let mut last_time = next_server_time(&mut time).await;
+    assert_eq!(
+        next_change(&mut fixed, "constant").await,
+        PlcValue::I32(-123_456_789)
+    );
+    let mut last_count = next_counter(&mut counter).await;
+    drop(fixed);
+
+    // Only recv drives the shared channel past its original token lifetime.
+    let first_renewal = session.lane.next_renewal().unwrap();
+    let until = clock
+        .now()
+        .checked_add(Duration::from_millis(2200))
+        .unwrap();
+    tokio::join!(
+        async {
+            while clock.now() < until {
+                let count = next_counter(&mut counter).await;
+                assert!(count > last_count);
+                last_count = count;
+            }
+        },
+        async {
+            while clock.now() < until {
+                let current = next_server_time(&mut time).await;
+                assert!(current > last_time);
+                last_time = current;
+            }
+        }
+    );
+    assert!(session.lane.next_renewal().unwrap() > first_renewal);
+    assert!(!session.lane.expired(session.revised_timeout));
+    assert_eq!(
+        time.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    assert_eq!(
+        counter.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    assert_no_subscriptions(&session, deadline(), &cancel).await;
     session.close(deadline(), &cancel).await.unwrap();
 }
