@@ -209,6 +209,33 @@ mod tests {
         block_on_with(&clock, connection.close()).unwrap();
     }
 
+    #[test]
+    // covers: OPCUA-OP-SUBSCRIBE-CYCLIC, OPCUA-SUB-CYCLIC-EMIT, OPCUA-DIV-NO-BACKGROUND-TASKS
+    fn opcua_public_cyclic_repeats_the_only_sample_on_each_caller_driven_tick() {
+        let (clock, factory, device, connection) = native_connection();
+        let interval = Duration::from_millis(100);
+        let request = monitoring(&*connection, SubscriptionKind::Cyclic(interval))
+            .build()
+            .unwrap();
+        let mut stream = block_on_with(&clock, connection.subscribe(request)).unwrap();
+        assert_eq!(stream.mode(), SubscriptionMode::Native);
+        assert_eq!(stream.interval(), None);
+        assert_eq!(stream.refused().len(), 1);
+        assert_eq!(services(&factory), [461, 467, 787, 751]);
+        for _ in 0..4 {
+            let before = clock.now();
+            receive_value(&clock, &mut stream);
+            assert_eq!(clock.now().duration_since(before), interval);
+        }
+        assert_eq!(device.reads(), 0);
+        assert_eq!(
+            block_on_with(&clock, stream.unsubscribe_and_wait()).unwrap(),
+            LossCounters::default()
+        );
+        assert_eq!(services(&factory).last(), Some(&847));
+        block_on_with(&clock, connection.close()).unwrap();
+    }
+
     fn event_request(
         connection: &dyn Connection,
         address: &str,
