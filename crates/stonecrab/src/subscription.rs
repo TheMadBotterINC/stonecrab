@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::num::NonZeroUsize;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -271,7 +272,11 @@ pub struct Subscription {
     shared: Arc<Shared>,
     mode: SubscriptionMode,
     max_items: NonZeroUsize,
-    refused: BTreeMap<TagId, ItemError>,
+    // A driver error can carry a type-erased source. Only the consuming setup
+    // builder can change this map, and it calls no driver code while inserting.
+    // The running stream never acts on the errors. A panic while inspecting a
+    // source cannot leave queue or producer state partially updated.
+    refused: AssertUnwindSafe<BTreeMap<TagId, ItemError>>,
     interval: Option<Duration>,
     /// The producer this subscription drives, if it drives one; `None` once it ended.
     poller: Mutex<Option<Driven>>,
@@ -300,7 +305,7 @@ impl Subscription {
     /// Per-tag setup refusals, independent of the event queue and its loss policy.
     #[must_use]
     pub const fn refused(&self) -> &BTreeMap<TagId, ItemError> {
-        &self.refused
+        &self.refused.0
     }
 
     /// Record one refused native item before handing the subscription to its consumer.
@@ -573,7 +578,7 @@ impl SubscriptionSender {
             shared: Arc::clone(&shared),
             mode,
             max_items: limits.max_items_per_request(),
-            refused: BTreeMap::new(),
+            refused: AssertUnwindSafe(BTreeMap::new()),
             interval,
             poller: Mutex::new(None),
         };
@@ -837,6 +842,36 @@ mod tests {
             Ok(PlcValue::U32(value)),
             Instant::now(),
         )
+    }
+
+    #[test]
+    fn subscription_preserves_unwind_traits_across_native_refusal_inspection() {
+        fn check_traits<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+        check_traits::<Subscription>();
+        let (sender, receiver) = SubscriptionSender::native(
+            QueuePolicy::Backpressure,
+            ResourceLimits::builder().build().unwrap(),
+        );
+        let refusal = ItemError::new(
+            PlcError::new(ErrorKind::AccessDenied, "refused")
+                .with_source(std::io::Error::other("driver failure")),
+        );
+        let id = TagId::new("denied").unwrap();
+        let mut receiver = receiver.with_refusal(id.clone(), refusal).unwrap();
+        sent(&sender, event("accepted", 7));
+        let result = std::panic::catch_unwind(|| {
+            assert_eq!(
+                receiver.refused().get(&id).unwrap().kind(),
+                ErrorKind::AccessDenied
+            );
+            panic!("consumer failed while inspecting a refusal");
+        });
+        assert!(result.is_err());
+        assert_eq!(receiver.refused().len(), 1);
+        assert_eq!(
+            received(&mut receiver),
+            Poll::Ready(Some(entry("accepted", 7)))
+        );
     }
 
     #[test]
