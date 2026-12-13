@@ -2,7 +2,8 @@
 Baseline: `upstream/manifest.toml`, Apache PLC4X v1.0.0 (tag `v1.0.0`),
 commit `ea229918f5d07700e04d7d69ab1645da679cb700`.
 
-As of S118, the opt-in driver supports native change-of-state, cyclic and
+S119 adds [custom structure reads](#custom-structure-reads) to the opt-in
+driver. S118 supports native change-of-state, cyclic and
 event subscriptions. A Session shares one outstanding Publish across receivers.
 See [subscription evidence](#native-subscriptions)
 and the [module guide](../../crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions).
@@ -63,7 +64,7 @@ Status vocabulary, as used in the Status column:
   a test name under `crates/stonecrab`, and each test id in its Test ids column is a name a
   Rust source or fuzz target carries. No other row here is subject to those checks.
 
-Row count: 249 rows with ids (every table), 205 `implemented`, 6 `planned (M3)` and 38
+Row count: 249 rows with ids (every table), 208 `implemented`, 3 `planned (M3)` and 38
 `deferred`. The Divergences, quirk and Go tables reuse no ids. S43 wrote 228 rows (195
 planned, 33 deferred); S76 added 13 planned divergence rows and moved five planned rows to
 `deferred` under decision E16; S83 implemented 12 planned rows (`OPCUA-ADDR-*`, the quirk
@@ -370,9 +371,9 @@ Go accepts only `ns=<n>;<i|s|g|b>=<id>[;<datatype>]` (`OPCUA-GO-TAG`).
 | OPCUA-READ-VALUE-MAPPING | `variantToPlcValue` maps the variant to a value: a scalar variant gives a scalar, an array a list, a multi-dimensional array nested lists; a variant not in the mapped set returns null and the item is UNSUPPORTED, logged (Conn:499-528, 1664-1856, 1932-1946). | The same mapping (types in "Data types"); an unmapped variant is a per-item `Unsupported` error. | implemented | `opcua_a_scalar_variant_decodes_to_a_scalar`, `opcua_an_array_variant_decodes_to_a_list`, `opcua_a_two_dimensional_array_decodes_to_nested_lists`, `opcua_an_unmapped_variant_is_a_per_item_unsupported_error` |
 | OPCUA-READ-TYPE-OVERRIDE | When the tag declares a type, the raw numeric value is re-interpreted as that IEC 61131-3 type (TIME, LTIME, DATE, LDATE, TIME_OF_DAY, LTIME_OF_DAY, DATE_AND_TIME, LDATE_AND_TIME) with an epoch offset, applied element by element; an empty value and an already temporal value are left alone (Conn:1858-1925 (S43)). | The eight temporal suffixes reinterpret exact integer counts per leaf with checked ranges; null/already temporal values remain unchanged. TIME uses milliseconds, LTIME nanoseconds; DATE days, LDATE seconds and DATE_AND_TIME seconds since 1990; LDATE_AND_TIME milliseconds since 1990; both time-of-day suffixes use the pinned constructors’ milliseconds. Nonintegral representations/overflow are InvalidDataType (OPCUA-DIV-TEMPORAL-OVERRIDE). | implemented | `opcua_time_suffix_reinterprets_an_int_as_a_duration`, `opcua_date_suffix_applies_the_iec_epoch_offset`, `opcua_a_temporal_value_is_not_reinterpreted_twice`, `opcua_an_empty_value_stays_empty_under_a_type_suffix` |
 | OPCUA-READ-METADATA | Metadata keys `opcua_quality`, `opcua_server_timestamp` and `opcua_source_timestamp` are declared (MK:29-36), but nothing in the driver sets them: `readResponse` returns OK and the value for every DataValue that carries one, dropping its status code and both timestamps (Conn:499-528). Only `OpcMetadataKeysTest` names the keys. | The three are carried as typed item data: quality is the exact original ProtocolStatus on success or failure, with optional source_time/server_time as SystemTime (E18). Uncertain values are retained; Bad still fails the item even if it carries a value, per Part 4. Absent/zero/unrepresentable timestamps stay None. 10 ps refinements are clamped to 9999 and truncated to whole ns; orphan refinements are ignored. Divergence: `OPCUA-DIV-READ-METADATA`. | implemented | `opcua_read_item_carries_quality_and_both_timestamps`, `opcua_a_missing_timestamp_is_absent_not_zero` |
-| OPCUA-READ-STRUCT-RESOLVE | For raw structure values the connection resolves the `StructureDefinition`: the modern DataTypeDefinition attribute first, then the legacy binary type dictionary (Conn:553-593, 644-666). | The same two-step resolution; results cached per session. | planned (M3) | `planned:opcua_structure_definition_is_read_from_the_data_type_definition_attribute`, `planned:opcua_structure_definition_falls_back_to_the_legacy_binary_dictionary`, `planned:opcua_structure_definitions_are_cached_per_session` |
-| OPCUA-READ-STRUCT-DECODE | Structure decode: the optional-field mask, scalars and 1-D arrays of built-in type ids 1 to 12 (Boolean to String) (Conn:821-901). | The same decode into a structure value keyed by field name. | planned (M3) | `planned:opcua_a_structure_with_scalar_fields_decodes_by_field_name`, `planned:opcua_a_structure_with_an_optional_field_mask_skips_absent_fields`, `planned:opcua_a_structure_with_one_dimensional_arrays_decodes` |
-| OPCUA-READ-STRUCT-NESTED | Nested structures, enumerations and other types in a structure throw (Conn:821-901). | Not ported; a structure with such a field is a per-item `Unsupported` error naming the field. | deferred (upstream placeholder) | `planned:opcua_a_nested_structure_is_a_per_item_unsupported_error` |
+| OPCUA-READ-STRUCT-RESOLVE | For raw structure values the connection resolves the `StructureDefinition`: the modern DataTypeDefinition attribute first, then the legacy binary type dictionary (Conn:553-593, 644-666). | Match the exact binary encoding, then try the named legacy definition. Cache up to 64 successful layouts per Session. | implemented | `opcua_structure_definition_is_read_from_the_data_type_definition_attribute`, `opcua_structure_definition_falls_back_to_the_legacy_binary_dictionary`, `opcua_structure_definitions_are_cached_per_session` |
+| OPCUA-READ-STRUCT-DECODE | Structure decode: the optional-field mask, scalars and 1-D arrays of built-in type ids 1 to 12 (Boolean to String) (Conn:821-901). | The same decode into a structure value keyed by field name. | implemented | `opcua_a_structure_with_scalar_fields_decodes_by_field_name`, `opcua_a_structure_with_an_optional_field_mask_skips_absent_fields`, `opcua_a_structure_with_one_dimensional_arrays_decodes` |
+| OPCUA-READ-STRUCT-NESTED | Nested structures, enumerations and other types in a structure throw (Conn:821-901). | The decoder rejects these fields with a per-item `Unsupported` error naming the field. | deferred (upstream placeholder) | `opcua_a_nested_structure_is_a_per_item_unsupported_error` |
 | OPCUA-READ-ATTRIBUTE-ID | The attribute id comes from the tag (default Value); other attributes are read by the same request (Conn:351-413). | Any standard attribute id is transmitted, default Value. S92 maps scalar attribute values; S98 maps LocalizedText attributes to typed text/locale structures. Other built-ins retain their documented mapping/refusal. | implemented | `opcua_read_request_carries_node_id_attribute_and_index_range` |
 
 ## Write
@@ -434,7 +435,7 @@ of `docs/parity/core.md`.
 | OPCUA-TYPE-QUALIFIED-NAME | QualifiedName to the STRING `ns=<n>;s=<name>` (Conn:1813-1820). | QualifiedName to UTF-8 STRING in the same text form; a null name maps Null and invalid UTF-8 fails only the item. | implemented | `opcua_qualified_name_renders_ns_and_name` |
 | OPCUA-TYPE-NODE-ID | NodeId to its `toString` text (Conn:1829-1836). | NodeId uses the existing bounded address formatter/grammar, preserving all identifier forms and escaping, and parses back. Invalid UTF-8 or a node outside that grammar is a per-item error. | implemented | `opcua_node_id_variant_renders_an_address_that_parses_back` |
 | OPCUA-TYPE-STATUS-CODE | StatusCode to its `toString` text (Conn:1837-1844). | StatusCode to a STRING with the symbolic name and the numeric code. | implemented | `opcua_status_code_variant_renders_name_and_code` |
-| OPCUA-TYPE-EXTENSION-OBJECT | ExtensionObject to its textual `toString`; with a resolved structure definition it decodes to a structure (Conn:499-528, 1821-1828). | A decoded structure when a definition resolves; otherwise the type id and raw bytes, never a Java-style `toString`. | planned (M3) | `planned:opcua_an_extension_object_with_a_definition_decodes_to_a_structure`, `planned:opcua_an_extension_object_without_a_definition_keeps_type_id_and_bytes` |
+| OPCUA-TYPE-EXTENSION-OBJECT | ExtensionObject to its textual `toString`; with a resolved structure definition it decodes to a structure (Conn:499-528, 1821-1828). | Read a local scalar binary body as ordered fields. Preserve `typeId` and `body` if no definition resolves. | implemented | `opcua_an_extension_object_with_a_definition_decodes_to_a_structure`, `opcua_an_extension_object_without_a_definition_keeps_type_id_and_bytes` |
 | OPCUA-TYPE-BYTE-STRING | ByteString to a list of bytes per element (Conn:1845-1853). | ByteString moves to PlcValue::Bytes without text conversion or copying: null is Null, empty is empty Bytes. Arrays/matrices retain shape and distinctions. | implemented | `opcua_byte_string_decodes_to_bytes`, `opcua_a_null_byte_string_is_distinct_from_an_empty_one` |
 | OPCUA-TYPE-NULL | A null or Null variant gives `PlcNull` (Conn:1665-1670). | Absent/Null Variant maps PlcValue::Null for Good status. | implemented | `opcua_a_null_variant_decodes_to_a_null_value` |
 | OPCUA-TYPE-UNMAPPED | The `default` case returns null, so the item is UNSUPPORTED (Conn:1854-1856). Variant kinds not listed (DataValue, Variant, DiagnosticInfo, ExpandedNodeId) fall here. | A per-item `Unsupported` error naming the variant kind. | implemented | `opcua_an_unmapped_variant_kind_is_a_per_item_unsupported_error_naming_the_kind` |
@@ -658,7 +659,7 @@ S89–S123 as their owners. No OPC UA connection, session or network read is adv
 
 | Row id | Upstream behavior (file:line) | Stonecrab behavior | Status | Test ids |
 | --- | --- | --- | --- | --- |
-| OPCUA-CODEC-SERVICE-SUBSET | `opc-manual.mspec`: ExtensionObjectDefinition, pinned source | Generated 61-case set through S118, including subscription management, Publish, data and status changes, event filters and event notifications, little-endian fields, bounded external types, null versus empty preserved, shared depth budget; all other cases refused by the dispatcher. Private code only. | implemented | `opcua_every_generated_service_has_positive_and_negative_vectors`, `opcua_recognized_malformed_bodies_never_fall_back_to_raw`, `opcua_generated_external_recursion_fits_a_two_mib_stack`, fuzz target `fuzz_opcua_service` |
+| OPCUA-CODEC-SERVICE-SUBSET | `opc-manual.mspec`: ExtensionObjectDefinition, pinned source | Generated 63-case set through S119, including StructureDefinition, StructureField, subscription management, Publish, data and status changes, event filters and event notifications, little-endian fields, bounded external types, null versus empty preserved, shared depth budget; all other cases refused by the dispatcher. Private code only. | implemented | `opcua_every_generated_service_has_positive_and_negative_vectors`, `opcua_recognized_malformed_bodies_never_fall_back_to_raw`, `opcua_generated_external_recursion_fits_a_two_mib_stack`, fuzz target `fuzz_opcua_service` |
 | OPCUA-CODEC-KNOWN-BODY | OPC UA Part 6 5.2.2.15, `opc-manual.mspec`: ExtensionObject | Local namespace-zero numeric binary bodies dispatch to the generated subset; disabled/unknown/custom identities stay Raw. Recognized malformed bodies and trailing bytes are errors. Parse, write and length share the recursion/body budgets. | implemented | `opcua_disabled_and_unknown_bodies_remain_raw_and_preserve_identity`, `opcua_recognized_malformed_bodies_never_fall_back_to_raw`, `opcua_known_body_recursion_uses_one_shared_budget`, `opcua_known_body_cannot_exceed_the_binary_body_budget` |
 | OPCUA-CODEC-STATUS-NAMES | `opc-status.mspec`: OpcuaStatusCode, pinned source | Generated static source-name lookup; the hand codec keeps every raw u32, with None for unrecognized names. | implemented | `opcua_unknown_status_code_keeps_its_number` |
 
@@ -700,7 +701,7 @@ See [S96 evidence](../evidence/opcua-s96.md).
 Six assigned rows close through the public core Bytes/PlcStruct representations and
 independent source/server timestamps. CORE-VALUE-BYTES closes and a Stonecrab-owned
 CORE-VALUE-STRUCT contract records construction limits; custom ExtensionObject mapping
-remains S119/S120. LocalizedText charges three shared response nodes, including null
+lands separately for reads in S119. Writes remain S120. LocalizedText charges three shared response nodes, including null
 parts; arrays/matrices preflight that cost and their extra composite depth. Failed
 mapping leaves the response budget intact. Bad status retains the existing item failure
 precedence, with code/name and both timestamps kept; this does not treat unusable data
@@ -757,7 +758,7 @@ A disconnect ends the old stream with `Disconnected` and the caller can subscrib
 again. [ADR-0055](../adr/0055-opcua-cyclic-events.md) describes the cyclic
 timer and event field selection.
 
-The local open62541 run passed all 25 selected tests. One subscription mixed an
+The S118 open62541 run passed all 25 selected tests. One subscription mixed an
 accepted counter and a refused node. Three subscriptions on a second anonymous
 None session received distinct types. After dropping the middle stream, the
 other two kept receiving changes through renewal. The peer returned
@@ -768,7 +769,20 @@ immutable integer with its original timestamps. A second test receives successiv
 events with Severity before Message. Scripted replies cover multiple events from
 the same tag in one Publish and a malformed entry between valid entries.
 
-Independent positive and truncated vectors cover all 61 generated cases.
+Independent positive and truncated vectors cover all 63 generated cases.
 `opcua_upstream_vectors_all_round_trip_with_one_canonical_read` covers all 23
 upstream vectors. `opcua_upstream_publish_decodes_data_changes_event_filters_and_event_fields`
 checks typed select clauses, nested filter operators and event fields.
+
+## Custom structure reads
+
+S119 closes three rows for scalar binary ExtensionObjects. The public Read
+API resolved the open62541 `Reading` by its encoding ID and returned named
+fields on a second read and in a mixed batch. The [local checks](../evidence/opcua-s119.md)
+also cover fallback to a legacy dictionary, session caching, optional fields,
+one-dimensional array members and preservation of unresolved bytes.
+
+[ADR-0056](../adr/0056-opcua-structure-reads.md) describes the bounds and
+error behavior. Nested structures and enumeration fields remain deferred.
+The [driver guide](../../crates/stonecrab/docs/components/opcua.md#custom-structure-reads)
+lists the supported representations and lookup order.

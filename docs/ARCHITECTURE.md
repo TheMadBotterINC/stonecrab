@@ -13,7 +13,9 @@ and reconciles OPC UA contracts below. S113 exposes bounded typed OPC UA browse 
 S116 and S117 enable native change-of-state subscriptions on one shared Session
 ([ADR-0054](./adr/0054-opcua-shared-publish.md)). S118 adds native cyclic
 reports and ordered event delivery
-([ADR-0055](./adr/0055-opcua-cyclic-events.md)).
+([ADR-0055](./adr/0055-opcua-cyclic-events.md)). S119 adds custom binary
+structure reads with a bounded Session cache
+([ADR-0056](./adr/0056-opcua-structure-reads.md)).
 
 This document is the diagram set for the crate. It is organized from the outside in: module map first, then the public contract at the crate root (the core), then the layers beneath it, then the dynamic behavior (state machines and sequences) that the static diagrams cannot show.
 
@@ -1550,6 +1552,13 @@ before I/O until their assigned slices. The public address surface includes Opcu
 OpcuaAttribute, OpcuaDataType and OpcuaAddress::MAX_TEXT_BYTES, ratified in ADR-0034
 decision 9. Support evidence remains in COMPATIBILITY and the OPC UA parity record.
 
+When Read receives a local scalar binary ExtensionObject, it matches the
+encoding ID to a cached layout or requests the type definition. A missing
+match triggers legacy dictionary lookup on the same Session. These lookups
+share the value request's deadline and cancellation token. Successful decoding
+returns an ordered Struct. An unresolved body retains its encoding ID and bytes.
+Only the original value response supplies the sample time and status.
+
 Operations drive channel renewal and session-expiry recovery (S109). For all three
 native subscription kinds, `Subscription::recv` drives one shared Publish
 request on the same lane as Read, Write and Browse. The Session routes replies
@@ -2513,8 +2522,8 @@ nested lists. Type variants append Bytes then Struct after List; existing value 
 and coercions are unchanged. OPC UA produces Bytes and text/locale structures, preflights
 field nodes/composite depth for arrays/matrices, and attaches both optional SystemTime
 timestamps and original status to successful or failed items. Local sampled_at stays
-monotonic. Missing times are not replaced. This does not implement custom structure
-resolution, credential changes, secure discovery or native subscriptions.
+monotonic. Missing times are not replaced. S119 uses the same contracts for
+custom structure reads.
 
 ### Credential channel (S99, ADR-0037)
 
