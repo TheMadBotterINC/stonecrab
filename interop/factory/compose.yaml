@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+name: stonecrab-factory
+services:
+  line:
+    build: .
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      STONECRAB_SCENARIO: ${STONECRAB_SCENARIO:-normal}
+      STONECRAB_MODBUS_PORT: ${STONECRAB_MODBUS_PORT:-15020}
+      STONECRAB_RTU_PORT: ${STONECRAB_RTU_PORT:-15021}
+      STONECRAB_OPCUA_PORT: ${STONECRAB_OPCUA_PORT:-14840}
+    ports:
+      - "127.0.0.1:${STONECRAB_MODBUS_PORT:-15020}:${STONECRAB_MODBUS_PORT:-15020}"
+      - "127.0.0.1:${STONECRAB_RTU_PORT:-15021}:${STONECRAB_RTU_PORT:-15021}"
+      - "127.0.0.1:${STONECRAB_OPCUA_PORT:-14840}:${STONECRAB_OPCUA_PORT:-14840}"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, socket
+          for name in ('MODBUS', 'RTU', 'OPCUA'):
+              port = int(os.environ[f'STONECRAB_{name}_PORT'])
+              socket.create_connection(('127.0.0.1', port), timeout=1).close()
+      interval: 2s
+      timeout: 4s
+      retries: 15
