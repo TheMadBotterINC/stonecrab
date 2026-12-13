@@ -87,6 +87,11 @@ name = "modbus_tcp_read"
 required-features = ["modbus"]
 
 [[example]]
+name = "profile_validate"
+required-features = ["sim", "modbus", "sensors"]
+test = true
+
+[[example]]
 name = "profile_read"
 required-features = ["full"]
 
