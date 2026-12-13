@@ -31,7 +31,7 @@ for the contracts. Upstream compatibility is claimed only where a parity row say
 | `transport` | `stonecrab::transport`, deadline-bounded transports and the Tokio TCP and UDP transports | `tokio` | no (on through `modbus`, `serial`, `tls`, `opcua`, `adapters-linux` and `testkit`) |
 | `serial` | the serial transport in `stonecrab::transport` (`SerialFactory`, `SerialTransport`) | `transport`, `serial2` | no (on through `modbus`) |
 | `tls` | the TLS transport in `stonecrab::transport` (`TlsFactory`, `TlsSettings`) and, with `modbus`, `modbus-tcp:tls` | `transport`, `rustls` and `tokio-rustls` on the `ring` provider (C code: needs a C compiler) | no |
-| `opcua` | `stonecrab::opcua` provides secure or explicit None sessions, protected username and X.509 identities, typed reads including scalar custom structures, opt-in writes, renewal, reconnect, typed browse and native change-of-state, cyclic and event subscriptions | `transport`, `tracing`, `getrandom`, `aws-lc-rs`, `aws-lc-sys`, `rustls-webpki`, `rustls-pki-types`, `roxmltree` | no |
+| `opcua` | `stonecrab::opcua` provides secure or explicit None sessions, protected username and X.509 identities, typed reads and opt-in writes including scalar custom structures, renewal, reconnect, typed browse and native change-of-state, cyclic and event subscriptions | `transport`, `tracing`, `getrandom`, `aws-lc-rs`, `aws-lc-sys`, `rustls-webpki`, `rustls-pki-types`, `roxmltree` | no |
 | `boards` | `stonecrab::boards`, direct board adapters: the MAX31855 thermocouple converter over an `SpiBus` and the ADXL345 accelerometer over an `I2cBus` | `sensors` | no |
 | `adapters-linux` | `LinuxSpiDev`, a `/dev/spidev` node read on a worker thread | `boards`, `transport` | no |
 | `testkit` | `stonecrab::testkit`, fakes, scripted peers, golden-vector loader and the driver contract suite | `transport`, `serde`, `serde_json`, `toml`, Tokio `macros` | no |
@@ -70,9 +70,9 @@ operations.
 | Object PLC Mapping (`PlcEntity`, `plc_entity!`, `EntityManager`, always built): a struct mapped to tags by a declarative macro or by hand, read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested |
 | Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; OPC UA typed browse since S113 |
 | OPC UA browse | interoperability-tested with open62541 |
-| OPC UA scalar custom structures via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
-| OPC UA legacy binary dictionary lookup | simulator-tested |
-| Optional fields and one-dimensional array members in OPC UA structures | build-tested with decoder and dictionary unit tests |
+| OPC UA scalar custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
+| OPC UA legacy binary dictionary lookup for reads | simulator-tested |
+| Optional fields and one-dimensional array members in OPC UA structures | build-tested with encoder, decoder and dictionary unit tests |
 | OPC UA native change-of-state, cyclic and event subscriptions | interoperability-tested locally with open62541 on anonymous None sessions |
 | Device discovery | not supported |
 | `sensors`: synthetic profiles against the simulator | simulator-tested |

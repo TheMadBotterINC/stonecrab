@@ -33,8 +33,8 @@ socket and starts no discovery.
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
 | Scalar binary custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
-| Legacy binary dictionary lookup and reuse of cached definitions | simulator-tested against a scripted server |
-| Optional fields and one-dimensional array members in custom structures | build-tested with decoder and dictionary unit tests |
+| Legacy binary dictionary lookup and reuse of cached definitions on reads | simulator-tested against a scripted server |
+| Optional fields and one-dimensional array members in custom structures | build-tested with encoder, decoder and dictionary unit tests |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
 | Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
