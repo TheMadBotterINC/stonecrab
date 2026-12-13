@@ -85,9 +85,14 @@ fn read_value() -> Vec<u8> {
     .concat()
 }
 fn envelope(id: u16, body: &[u8]) -> Vec<u8> {
+    let [low, high] = id.to_le_bytes();
+    let type_id = if high == 0 {
+        vec![0, low]
+    } else {
+        vec![1, 0, low, high]
+    };
     [
-        vec![1, 0],
-        id.to_le_bytes().to_vec(),
+        type_id,
         vec![1],
         i32::try_from(body.len()).unwrap().to_le_bytes().to_vec(),
         body.to_vec(),
@@ -256,6 +261,50 @@ fn event_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
             [word(2), first.clone(), second].concat(),
         ),
         ("EventFieldList", 919, first),
+    ]
+}
+
+// One mandatory Int32 scalar followed by an optional String array of length 3.
+fn structure_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
+    let word = |n: i32| n.to_le_bytes().to_vec();
+    let count = [
+        word(5),
+        b"Count".to_vec(),
+        vec![0, 0, 6], // absent description, ns=0;i=6
+        word(-1),
+        NULL.to_vec(),
+        word(0),
+        vec![0],
+    ]
+    .concat();
+    let labels = [
+        word(6),
+        b"Labels".to_vec(),
+        vec![3], // locale and text present
+        word(5),
+        b"en-US".to_vec(),
+        word(12),
+        b"Batch labels".to_vec(),
+        vec![0, 12],
+        word(1),
+        word(1),
+        word(3),
+        word(64),
+        vec![1],
+    ]
+    .concat();
+    let definition = [
+        vec![1, 2, 0x89, 0x13], // ns=2;i=5001
+        vec![0, 22],            // Structure
+        word(1),                // StructureWithOptionalFields
+        word(2),
+        count,
+        labels.clone(),
+    ]
+    .concat();
+    vec![
+        ("StructureDefinition", 101, definition),
+        ("StructureField", 103, labels),
     ]
 }
 
@@ -535,11 +584,8 @@ fn opcua_every_generated_service_has_positive_and_negative_vectors() {
     let mut all = vectors();
     all.extend(subscription_vectors());
     all.extend(event_vectors());
-    assert_eq!(
-        all.len(),
-        61,
-        "S118 includes event filters and notifications"
-    );
+    all.extend(structure_vectors());
+    assert_eq!(all.len(), 63, "S119 includes structure metadata");
     for (name, id, body) in all {
         assert_eq!(
             fixture(name, false),
@@ -611,10 +657,14 @@ fn opcua_every_generated_service_has_positive_and_negative_vectors() {
 }
 
 #[test]
-fn opcua_subscription_vectors_seed_full_and_truncated_service_bodies() {
+fn opcua_subscription_and_structure_vectors_seed_full_and_truncated_service_bodies() {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fuzz/corpus/fuzz_opcua_service");
-    for (name, id, mut body) in subscription_vectors().into_iter().chain(event_vectors()) {
+    for (name, id, mut body) in subscription_vectors()
+        .into_iter()
+        .chain(event_vectors())
+        .chain(structure_vectors())
+    {
         for suffix in ["", "-truncated"] {
             let seed = std::fs::read(corpus.join(format!("{name}{suffix}"))).expect("fuzz seed");
             let expected = [i32::from(id).to_le_bytes().as_slice(), body.as_slice()].concat();
@@ -623,6 +673,129 @@ fn opcua_subscription_vectors_seed_full_and_truncated_service_bodies() {
             body.pop();
         }
     }
+}
+
+#[test]
+fn opcua_structure_definition_decodes_inside_a_data_type_definition_value() {
+    use crate::opcua::codec::{DataValue, Scalar, VariantValue};
+    use crate::opcua::generated::structure_type::StructureType;
+
+    let body = fixture("StructureDefinition", false);
+    let wire = [vec![1, 22], envelope(101, &body)].concat();
+    let mut reader = BoundedReader::new(&wire);
+    let value = DataValue::parse(&mut reader, Depth::new()).unwrap();
+    reader.expect_eof().unwrap();
+    let mut writer = BoundedWriter::new(wire.len());
+    value.serialize(&mut writer, Depth::new()).unwrap();
+    assert_eq!(writer.as_slice(), wire);
+    let VariantValue::Scalar(Scalar::ExtensionObject(metadata)) = value.value.unwrap().value else {
+        panic!("expected a scalar ExtensionObject");
+    };
+    assert_eq!(metadata.type_id, local(101));
+    let ExtensionBody::Known(definition) = metadata.body else {
+        panic!("expected typed structure metadata");
+    };
+    let ExtensionObjectDefinition::StructureDefinition {
+        default_encoding_id,
+        base_data_type,
+        structure_type,
+        fields: Some(fields),
+    } = *definition
+    else {
+        panic!("expected an ordered field list");
+    };
+    assert_eq!(default_encoding_id, NodeId::numeric(2, 5001));
+    assert_eq!(base_data_type, NodeId::numeric(0, 22));
+    assert_eq!(
+        structure_type,
+        StructureType::StructureTypeStructureWithOptionalFields
+    );
+    let [count, labels] = fields.as_slice() else {
+        panic!("expected two fields");
+    };
+    assert_eq!(count.name, UaString::new("Count"));
+    assert_eq!(count.data_type, NodeId::numeric(0, 6));
+    assert_eq!(count.value_rank, -1);
+    assert_eq!(count.array_dimensions, None);
+    assert!(!count.is_optional);
+    assert_eq!(labels.name, UaString::new("Labels"));
+    assert_eq!(labels.description.locale, Some(UaString::new("en-US")));
+    assert_eq!(labels.description.text, Some(UaString::new("Batch labels")));
+    assert_eq!(labels.data_type, NodeId::numeric(0, 12));
+    assert_eq!(labels.value_rank, 1);
+    assert_eq!(labels.array_dimensions.as_deref(), Some([3].as_slice()));
+    assert_eq!(labels.max_string_length, 64);
+    assert!(labels.is_optional);
+
+    // An encoding in a custom namespace stays raw even when its numeric id
+    // and complete payload coincide with a known namespace-zero definition.
+    let custom = object(ExpandedNodeId::local(NodeId::numeric(2, 101)), body);
+    assert_eq!(
+        parse(&encode(&custom, Depth::new()).unwrap()).unwrap(),
+        custom
+    );
+}
+
+#[test]
+fn opcua_structure_metadata_counts_are_bounded_by_the_binary_body() {
+    let mut prefix = vec![0, 0, 0, 22];
+    prefix.extend(0_u32.to_le_bytes());
+    let field = [NULL.to_vec(), vec![0, 0, 6], 1_i32.to_le_bytes().to_vec()].concat();
+    for (id, header, name) in [(101, prefix, "fields"), (103, field, "arrayDimensions")] {
+        let oversized = [header.clone(), 4096_i32.to_le_bytes().to_vec()].concat();
+        assert!(matches!(
+            parse(&envelope(id, &oversized)),
+            Err(ParseError::CountLimit { field, count: 4096, max: 0 }) if field == name
+        ));
+        let invalid = [header, (-2_i32).to_le_bytes().to_vec()].concat();
+        assert!(matches!(
+            parse(&envelope(id, &invalid)),
+            Err(ParseError::InvalidDiscriminator { field, .. }) if field == name
+        ));
+    }
+}
+
+#[test]
+fn opcua_structure_types_and_null_or_empty_fields_are_preserved() {
+    for kind in 0..=4_u32 {
+        for count in [-1_i32, 0] {
+            let body = [
+                vec![0, 0, 0, 22],
+                kind.to_le_bytes().to_vec(),
+                count.to_le_bytes().to_vec(),
+            ]
+            .concat();
+            let wire = envelope(101, &body);
+            let parsed = parse(&wire).unwrap();
+            assert_eq!(encode(&parsed, Depth::new()).unwrap(), wire);
+            let ExtensionBody::Known(metadata) = parsed.body else {
+                panic!("expected known structure metadata");
+            };
+            let ExtensionObjectDefinition::StructureDefinition {
+                structure_type,
+                fields,
+                ..
+            } = *metadata
+            else {
+                panic!("expected StructureDefinition");
+            };
+            assert_eq!(structure_type.value(), kind);
+            assert_eq!(fields, (count == 0).then(Vec::new));
+        }
+    }
+    let invalid = [
+        vec![0, 0, 0, 22],
+        5_u32.to_le_bytes().to_vec(),
+        NULL.to_vec(),
+    ]
+    .concat();
+    assert!(matches!(
+        parse(&envelope(101, &invalid)),
+        Err(ParseError::InvalidDiscriminator {
+            field: "StructureType",
+            value: 5
+        })
+    ));
 }
 
 #[test]

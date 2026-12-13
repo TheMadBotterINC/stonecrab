@@ -372,3 +372,15 @@ name = "EventFieldList"
 encoding_id = 919
 valid = "EventFieldList.hex"
 negative = "EventFieldList-truncated.hex"
+
+[[vector]]
+name = "StructureDefinition"
+encoding_id = 101
+valid = "StructureDefinition.hex"
+negative = "StructureDefinition-truncated.hex"
+
+[[vector]]
+name = "StructureField"
+encoding_id = 103
+valid = "StructureField.hex"
+negative = "StructureField-truncated.hex"
