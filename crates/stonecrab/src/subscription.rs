@@ -1,9 +1,8 @@
 //! The bounded event queue of a subscription and its two ends (ADR-0020).
 //!
-//! Two locks live here: the queue's, which both ends share, and the poller's, which only a
-//! [`Subscription`] that drives its own producer has (ADR-0020, addendum S55). The poller's
-//! lock is always taken first: the producer it guards takes the queue's lock while it is
-//! polled, and nothing takes the poller's lock while it holds the queue's.
+//! Both ends share a queue lock. A [`Subscription`] that drives its own producer also
+//! uses a poller lock (ADR-0020, addendum S55). The producer may take the queue
+//! lock while polled. Nothing takes the poller lock while holding the queue lock.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -148,7 +147,7 @@ pub(crate) struct Gate {
     abandon: AtomicBool,
 }
 
-#[cfg(any(test, feature = "sim", feature = "modbus"))]
+#[cfg(any(test, feature = "sim", feature = "modbus", feature = "opcua"))]
 impl Gate {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -190,6 +189,23 @@ impl Shared {
     fn lock(&self) -> MutexGuard<'_, Queue> {
         self.queue.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// Preserve the first terminal reason. A retained sender may still have a
+    /// pending send parked on a full queue when another caller ends the stream.
+    fn finish(&self, reason: Option<ErrorKind>) {
+        let wakers = {
+            let mut queue = self.lock();
+            if queue.sender_gone {
+                return;
+            }
+            queue.sender_gone = true;
+            queue.end_reason = reason;
+            let mut wakers = queue.consumers.drain();
+            wakers.extend(queue.producers.drain());
+            wakers
+        };
+        wake_all(wakers);
+    }
 }
 
 /// A live subscription: the handle that ends it and the bounded stream of its events.
@@ -202,7 +218,8 @@ impl Shared {
 /// # Lifetime
 /// The subscription lives until it is unsubscribed or dropped, or until its connection
 /// closes or fails. [`unsubscribe`](Self::unsubscribe) and `drop` end it at once; events
-/// still queued are discarded by that choice and are not counted as loss. When the
+/// still queued are discarded by that choice and are not counted as loss. Use
+/// [`unsubscribe_and_wait`](Self::unsubscribe_and_wait) to await driver cleanup. When the
 /// connection ends it, the producer stops and [`recv`](Self::recv) still delivers every
 /// queued event before it reports the end with `None`. A polling subscription
 /// survives reconnect (ADR-0020 decision 6). A native producer can end the stream
@@ -280,6 +297,9 @@ pub struct Subscription {
     interval: Option<Duration>,
     /// The producer this subscription drives, if it drives one; `None` once it ended.
     poller: Mutex<Option<Driven>>,
+    // Only the consuming async unsubscribe extracts this future. The mutex keeps
+    // the handle Sync for a Send-only future and is never locked or held across I/O.
+    cleanup: Option<Mutex<OpFuture<'static, ()>>>,
 }
 
 impl Subscription {
@@ -398,9 +418,17 @@ impl Subscription {
     }
 
     /// Make this subscription drive `poller`, its producer, from [`recv`](Self::recv).
-    #[cfg(any(test, feature = "sim", feature = "modbus"))]
+    #[cfg(any(test, feature = "sim", feature = "modbus", feature = "opcua"))]
     pub(crate) fn driven_by(self, running: Poller, gate: Arc<Gate>) -> Self {
         *self.lock_poller() = Some(Driven { running, gate });
+        self
+    }
+
+    /// Attach lazy cleanup. The producer's destructor schedules the release
+    /// before this future can run, even if the producer was never polled.
+    #[cfg(any(test, feature = "opcua"))]
+    pub(crate) fn with_cleanup(mut self, cleanup: OpFuture<'static, ()>) -> Self {
+        self.cleanup = Some(Mutex::new(cleanup));
         self
     }
 
@@ -447,6 +475,49 @@ impl Subscription {
     /// no longer add to them. Events still queued are discarded and not counted as loss.
     pub fn unsubscribe(self) -> LossCounters {
         self.close()
+    }
+
+    /// End local delivery and wait for any cleanup the driver supplies.
+    ///
+    /// The first poll performs [`unsubscribe`](Self::unsubscribe), including
+    /// discarding pending events and dropping the producer. A subscription
+    /// without asynchronous cleanup returns its final loss counters immediately.
+    /// Dropping the future ends local delivery even if it was never polled.
+    /// It does not wait for remote cleanup or guarantee that it completed.
+    ///
+    /// # Errors
+    /// Returns the driver's cleanup error. Local delivery stays stopped.
+    ///
+    /// # Cancel safety
+    /// Dropping an unpolled future sends nothing. Once polled, remote cleanup
+    /// is not cancel-safe. A request may have been transmitted and its outcome
+    /// may be unknown.
+    ///
+    /// # Wire effects
+    /// Polling subscriptions send nothing. A native driver may request deletion
+    /// on the server. A timeout or cancellation cannot undo that request.
+    ///
+    /// # Compatibility: docs/parity/core.md#CORE-SUBSCRIPTION
+    /// Driver cleanup runs only while the caller polls this future.
+    ///
+    /// # Examples
+    /// ```
+    /// use stonecrab::{LossCounters, Result, Subscription};
+    ///
+    /// async fn finish(stream: Subscription) -> Result<LossCounters> {
+    ///     stream.unsubscribe_and_wait().await
+    /// }
+    /// ```
+    pub async fn unsubscribe_and_wait(mut self) -> Result<LossCounters> {
+        let cleanup = self.cleanup.take();
+        let loss = self.unsubscribe();
+        if let Some(cleanup) = cleanup {
+            cleanup
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner)
+                .await?;
+        }
+        Ok(loss)
     }
 
     /// Mark the consumer gone, discard the queue and wake every waiting producer.
@@ -497,6 +568,7 @@ impl fmt::Debug for Subscription {
             .field("refused", &self.refused.len())
             .field("interval", &self.interval)
             .field("polling", &polling)
+            .field("cleanup", &self.cleanup.is_some())
             .field("policy", &queue.policy)
             .field("capacity", &queue.capacity)
             .field("queued", &queue.items.len())
@@ -581,6 +653,7 @@ impl SubscriptionSender {
             refused: AssertUnwindSafe(BTreeMap::new()),
             interval,
             poller: Mutex::new(None),
+            cleanup: None,
         };
         (Self { shared }, subscription)
     }
@@ -594,6 +667,9 @@ impl SubscriptionSender {
         unknown_notifications: u64,
     ) {
         let mut queue = self.shared.lock();
+        if queue.sender_gone || queue.receiver_gone {
+            return;
+        }
         let loss = &mut queue.loss;
         loss.server_overflow = loss.server_overflow.saturating_add(server_overflow);
         loss.sequence_gaps = loss.sequence_gaps.saturating_add(sequence_gaps);
@@ -604,9 +680,16 @@ impl SubscriptionSender {
     }
 
     /// End the stream with a failure. Consumes the sender so no later event can
-    /// arrive. Its destructor wakes waiting receivers after releasing the lock.
+    /// arrive. Waiting receivers wake after the lock is released.
     pub fn end(self, reason: ErrorKind) {
-        self.shared.lock().end_reason = Some(reason);
+        self.shared.finish(Some(reason));
+    }
+
+    /// End the stream even when other deliveries retain the shared sender.
+    /// Queued events still drain, and no later send or drop can change the end.
+    #[cfg(any(test, feature = "opcua"))]
+    pub(crate) fn finish(&self, reason: Option<ErrorKind>) {
+        self.shared.finish(reason);
     }
 
     /// Queue one event under the subscription's [`QueuePolicy`].
@@ -617,8 +700,8 @@ impl SubscriptionSender {
     /// consumer has made room.
     ///
     /// # Errors
-    /// Returns [`ErrorKind::Cancelled`] when the subscription was unsubscribed or dropped;
-    /// the event is discarded and the producer should stop.
+    /// Returns [`ErrorKind::Cancelled`] when the stream ended or the consumer left.
+    /// The event is discarded and the producer should stop.
     ///
     /// # Cancel safety
     /// Cancel-safe for the queue: dropping the future before it resolves leaves the event
@@ -650,11 +733,12 @@ impl SubscriptionSender {
         })
     }
 
-    /// Whether the subscription was unsubscribed or dropped, so the producer can stop
+    /// Whether the stream ended or the consumer left, so the producer can stop
     /// acquiring events it would never deliver.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.shared.lock().receiver_gone
+        let queue = self.shared.lock();
+        queue.receiver_gone || queue.sender_gone
     }
 
     /// Count `ticks` samples that a polling producer did not take, in
@@ -672,12 +756,7 @@ impl SubscriptionSender {
 
 impl Drop for SubscriptionSender {
     fn drop(&mut self) {
-        let wakers = {
-            let mut queue = self.shared.lock();
-            queue.sender_gone = true;
-            queue.consumers.drain()
-        };
-        wake_all(wakers);
+        self.shared.finish(None);
     }
 }
 
@@ -766,11 +845,11 @@ impl Future for Sending<'_> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = &mut *self;
         let mut queue = this.shared.lock();
-        if queue.receiver_gone {
+        if queue.receiver_gone || queue.sender_gone {
             drop(queue);
             return Poll::Ready(Err(PlcError::new(
                 ErrorKind::Cancelled,
-                "the subscription was unsubscribed or dropped",
+                "the subscription ended",
             )));
         }
         // A future polled again after it resolved has nothing left to queue.
@@ -952,6 +1031,136 @@ mod tests {
         assert!(matches!(poll(&mut wait, &waker), Poll::Ready(Ok(None))));
         drop(wait);
         assert_eq!(sub.end_reason(), Some(ErrorKind::Timeout));
+    }
+
+    #[test]
+    fn finishing_a_shared_sender_wakes_blocked_deliveries_and_preserves_the_queue() {
+        let limits = ResourceLimits::builder()
+            .max_queued_events(1)
+            .build()
+            .unwrap();
+        let (sender, mut sub) = SubscriptionSender::native(QueuePolicy::Backpressure, limits);
+        let sender = Arc::new(sender);
+        let pending = Arc::clone(&sender);
+        let (counter, waker) = counting();
+        sent(&sender, event("first", 1));
+        let mut blocked = pending.send(event("second", 2));
+        assert!(poll(&mut blocked, &waker).is_pending());
+        sender.finish(Some(ErrorKind::Disconnected));
+        assert!(sender.is_closed());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert_eq!(sub.end_reason(), Some(ErrorKind::Disconnected));
+        assert_eq!(received(&mut sub), Poll::Ready(Some(entry("first", 1))));
+        for mut delivery in [blocked, sender.send(event("third", 3))] {
+            assert!(matches!(
+                poll(&mut delivery, &waker),
+                Poll::Ready(Err(error)) if error.kind() == ErrorKind::Cancelled
+            ));
+        }
+        sender.record_native_loss(2, 1, 3);
+        assert_eq!(sub.loss(), LossCounters::default());
+        assert_eq!(received(&mut sub), Poll::Ready(None));
+        sender.finish(None);
+        drop(pending);
+        drop(sender);
+        assert_eq!(sub.end_reason(), Some(ErrorKind::Disconnected));
+    }
+
+    #[test]
+    fn graceful_finish_wakes_a_waiting_receiver_while_the_sender_lives() {
+        let (sender, mut sub) = pair(QueuePolicy::Backpressure, 1);
+        let (counter, waker) = counting();
+        let mut wait = sub.recv();
+        assert!(poll(&mut wait, &waker).is_pending());
+        sender.finish(None);
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(poll(&mut wait, &waker), Poll::Ready(Ok(None))));
+        drop(wait);
+        sender.end(ErrorKind::Timeout);
+        assert_eq!(sub.end_reason(), None);
+    }
+
+    #[test]
+    fn async_unsubscribe_drops_the_producer_before_waiting_for_cleanup() {
+        let limits = ResourceLimits::builder().build().unwrap();
+        let (sender, sub) = SubscriptionSender::native(QueuePolicy::Backpressure, limits);
+        sender.record_native_loss(1, 2, 3);
+        let expected = sub.loss();
+        let shared = Arc::clone(&sub.shared);
+        let producer = std::future::poll_fn(move |_| {
+            assert!(!sender.is_closed());
+            Poll::Pending
+        });
+        let mut sub = sub
+            .driven_by(Box::pin(producer), Gate::new())
+            .with_cleanup(Box::pin(async move {
+                assert!(shared.lock().receiver_gone);
+                assert!(shared.lock().sender_gone);
+                crate::future::yield_now().await;
+                Ok(())
+            }));
+        assert!(received(&mut sub).is_pending());
+        let (counter, waker) = counting();
+        let mut wait: OpFuture<'static, LossCounters> = Box::pin(sub.unsubscribe_and_wait());
+        assert!(poll(&mut wait, &waker).is_pending());
+        assert_eq!(counter.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(poll(&mut wait, &waker), Poll::Ready(Ok(loss)) if loss == expected));
+    }
+
+    #[test]
+    fn async_unsubscribe_returns_immediately_without_cleanup() {
+        let (sender, sub) = pair(QueuePolicy::DropOldest, 1);
+        sent(&sender, event("first", 1));
+        sent(&sender, event("second", 2));
+        let mut wait: OpFuture<'static, LossCounters> = Box::pin(sub.unsubscribe_and_wait());
+        assert!(
+            matches!(poll(&mut wait, Waker::noop()), Poll::Ready(Ok(loss)) if loss.dropped == 1)
+        );
+        assert!(sender.is_closed());
+    }
+
+    #[test]
+    fn cleanup_is_lazy_and_cancelling_or_failing_it_never_reopens_the_queue() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let make = || {
+            let calls = Arc::clone(&calls);
+            let (sender, sub) = SubscriptionSender::native(
+                QueuePolicy::DropOldest,
+                ResourceLimits::builder().build().unwrap(),
+            );
+            let cleanup = Box::pin(async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                crate::future::yield_now().await;
+                Err(PlcError::new(ErrorKind::Timeout, "cleanup timed out"))
+            });
+            (sender, sub.with_cleanup(cleanup))
+        };
+        let (sender, sub) = make();
+        drop(sub);
+        assert!(sender.is_closed());
+        let (sender, sub) = make();
+        assert_eq!(sub.unsubscribe(), LossCounters::default());
+        assert!(sender.is_closed());
+        let (sender, sub) = make();
+        drop(sub.unsubscribe_and_wait());
+        assert!(sender.is_closed());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        let (sender, sub) = make();
+        let mut wait: OpFuture<'static, LossCounters> = Box::pin(sub.unsubscribe_and_wait());
+        assert!(poll(&mut wait, Waker::noop()).is_pending());
+        drop(wait);
+        assert!(sender.is_closed());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(Arc::strong_count(&calls), 1);
+        let (sender, sub) = make();
+        let mut wait: OpFuture<'static, LossCounters> = Box::pin(sub.unsubscribe_and_wait());
+        assert!(poll(&mut wait, Waker::noop()).is_pending());
+        assert!(matches!(
+            poll(&mut wait, Waker::noop()),
+            Poll::Ready(Err(error)) if error.kind() == ErrorKind::Timeout
+        ));
+        assert!(sender.is_closed());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1301,6 +1510,7 @@ mod tests {
             "Polling",
             "250ms",
             "CoalesceLatest",
+            "cleanup: false",
             "capacity: 3",
             "queued: 1",
             "loss",
