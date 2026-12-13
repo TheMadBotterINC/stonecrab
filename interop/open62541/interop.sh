@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: interop/open62541/interop.sh build|start|wait|check|pki|tests|evidence|stop|run
+# Usage: interop/open62541/interop.sh build|start|probe|wait|check|pki|tests|evidence|stop|run
 #
 # Drives the open62541 interoperability run (slice S81): an OPC UA server on open62541 v1.5.9
 # in Docker, the independent peer of the OPC UA driver (milestone M3). The CI job
@@ -10,6 +10,7 @@
 #   build     docker build the image of interop/open62541/ as stonecrab-interop-open62541:local
 #   start     run it detached as container stonecrab-interop-open62541, listening on, and
 #             advertising, 127.0.0.1:4840 (the port inside is the port outside)
+#   probe     one Hello through INTEROP_OPEN62541_PORT, also used by the S121 proxies
 #   wait      probe until 60 s have elapsed (about 1 s apart) with a real OPC UA Hello
 #             through the published port: the answer must be an Acknowledge
 #   check     run the checks of the image in a container of their own (open62541's own client
@@ -242,6 +243,7 @@ run_all() {
 case "${1:-}" in
   build) build ;;
   start) start ;;
+  probe) probe ;;
   wait) wait_ready ;;
   check) run_check ;;
   pki) copy_pki ;;
@@ -249,5 +251,5 @@ case "${1:-}" in
   evidence) evidence ;;
   stop) stop ;;
   run) run_all ;;
-  *) die "usage: interop.sh build|start|wait|check|pki|tests|evidence|stop|run" ;;
+  *) die "usage: interop.sh build|start|probe|wait|check|pki|tests|evidence|stop|run" ;;
 esac

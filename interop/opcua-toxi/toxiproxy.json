@@ -1,0 +1,14 @@
+[
+  {
+    "name": "opcua",
+    "listen": "0.0.0.0:15040",
+    "upstream": "stonecrab-toxi-open62541:14840",
+    "enabled": true
+  },
+  {
+    "name": "observer",
+    "listen": "0.0.0.0:15041",
+    "upstream": "stonecrab-toxi-open62541:14840",
+    "enabled": true
+  }
+]
