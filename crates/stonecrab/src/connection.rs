@@ -15,10 +15,10 @@ use crate::{
 /// boxed `Send` future, so a connection can be shared between tasks and driven by any
 /// executor. Per-connection transport, lifecycle and pending-request state live behind it.
 /// The driver chooses how to bound concurrent requests: Modbus uses a serialized
-/// `ConnectionGuard`, while OPC UA uses a private pipelined lane (ADR-0034). The accepted
-/// OPC UA renewal and native-subscription design is caller-driven, with no spawned task;
-/// those operations remain staged in S109–S118. Its private session pump is separate from
-/// the public [`EventPump`](crate::EventPump) for named read batches.
+/// `ConnectionGuard`, while OPC UA uses a private pipelined lane (ADR-0034). OPC UA
+/// callers drive channel renewal and native subscriptions through operations and
+/// [`Subscription::recv`]. The private Session pump is separate from the public
+/// [`EventPump`](crate::EventPump) for named read batches.
 ///
 /// # Narrow surface
 /// The surface is the seven required methods below (decision D2) and three provided methods

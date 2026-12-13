@@ -51,16 +51,11 @@ have hand-written byte vectors in their unit tests, property tests and the fuzz 
 The framing has hand-written byte vectors for each message type, property tests and the fuzz
 target `fuzz_opcua_frame`; the size of a message is tested at the receive buffer and one byte
 past it.
-No parity claim above `planned` is made for the rest of the OPC UA record,
-[`docs/parity/opcua.md`](https://github.com/TheMadBotterINC/stonecrab/blob/master/docs/parity/opcua.md);
-the rows marked `implemented` there (the `OPCUA-ADDR-*` rows, `OPCUA-QUIRK-BINARY-ID`, the
-divergences `OPCUA-DIV-NAMESPACE-RANGE`, `OPCUA-DIV-BINARY-ID` and
-`OPCUA-DIV-ADDRESS-ESCAPES`, and the connection string rows `OPCUA-CFG-SECURITY-POLICY`,
-`OPCUA-CFG-MESSAGE-SECURITY`, `OPCUA-CFG-FRAMEWORK`, `OPCUA-CFG-UNKNOWN`,
-`OPCUA-DIV-UNKNOWN-KEYS`, `OPCUA-TRANSPORT-TCP`, `OPCUA-TRANSPORT-ENDPOINT-URL`,
-`OPCUA-TRANSPORT-PORT`, `OPCUA-QUIRK-INET-PATTERN` and `OPCUA-QUIRK-TLS-NAMES`, and the
-framing rows `OPCUA-WIRE-HEADER`, `OPCUA-WIRE-MESSAGE-TYPES`, `OPCUA-WIRE-OPEN-HEADER` and
-`OPCUA-QUIRK-CODEC-RHE`) are the ones that have a claim.
+
+The [OPC UA parity record](https://github.com/TheMadBotterINC/stonecrab/blob/master/docs/parity/opcua.md)
+lists the implemented operations, their tests, known differences from PLC4X
+and the remaining work. The table above distinguishes local codec checks
+from interoperability with an independent server.
 
 ## Address syntax
 ```rust
