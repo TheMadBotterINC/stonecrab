@@ -83,6 +83,7 @@ enum Reply {
     Attributes(u32, Vec<DataValue>),
     Write(Vec<(u32, DataValue)>),
     LostWrite(Vec<(u32, DataValue)>),
+    PendingDefinition,
     Link(u32, u32, Option<u32>),
     BadSequence,
     Close,
@@ -104,6 +105,10 @@ impl Reply {
             Self::Write(values) => return Some(write::acknowledge(request, &values, handle)),
             Self::LostWrite(values) => {
                 write::check_write(request, &values);
+                return None;
+            }
+            Self::PendingDefinition => {
+                write::check_pending(request);
                 return None;
             }
             Self::Read(node, attribute, results) => {

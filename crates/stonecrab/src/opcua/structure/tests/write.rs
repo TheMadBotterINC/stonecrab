@@ -55,6 +55,21 @@ pub(super) fn acknowledge(request: Service, expected: &[(u32, DataValue)], handl
     write_response(handle, &vec![0; expected.len()])
 }
 
+pub(super) fn check_pending(request: Service) {
+    let Service::ReadRequest {
+        nodes_to_read: Some(nodes),
+        ..
+    } = request
+    else {
+        panic!("only a metadata lookup may be in flight");
+    };
+    let [query] = nodes.as_slice() else {
+        panic!("one type definition")
+    };
+    assert_eq!(query.node_id, id(5001));
+    assert_eq!(query.attribute_id, 23);
+}
+
 fn variable(node: u32, declared: DataValue, rank: i32, access: u8) -> Reply {
     Reply::Attributes(
         node,
@@ -225,4 +240,210 @@ fn opcua_a_lost_structure_write_reply_is_unknown_after_one_transmission() {
         WriteOutcome::Unknown(UnknownReason::TimeoutAfterTransmit)
     ));
     peer.assert_done();
+}
+
+#[test]
+fn indexed_or_typed_addresses_cannot_reuse_a_cached_scalar_structure() {
+    let peer = Peer::writer(vec![
+        writable(),
+        definition(),
+        Reply::Write(vec![(1, raw(2))]),
+    ]);
+    assert_eq!(peer.write(expected(2)).unwrap().confirmed_count(), 1);
+    for address in ["ns=1;i=1[0]", "ns=1;i=1;DINT"] {
+        let error = WriteRequest::builder(peer.connection.limits())
+            .item(tag("sample", address), expected(3))
+            .build()
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    }
+    peer.assert_done();
+}
+
+fn assert_refusal(script: Vec<Reply>, kind: ErrorKind) {
+    let peer = Peer::writer(script);
+    let response = peer.write(expected(1)).unwrap();
+    rejection(response.results().first().unwrap(), kind);
+    peer.assert_done();
+}
+
+#[test]
+fn a_write_requires_scalar_access_and_a_custom_variable_type_before_any_definition_read() {
+    let declared = data(Scalar::NodeId(id(5001)));
+    assert_refusal(
+        vec![variable(1, declared.clone(), -1, 1)],
+        ErrorKind::AccessDenied,
+    );
+    assert_refusal(
+        vec![variable(1, declared, 1, 3)],
+        ErrorKind::InvalidDataType,
+    );
+    for absent in [missing(), data(Scalar::NodeId(NodeId::numeric(0, 22)))] {
+        assert_refusal(
+            vec![variable(1, absent, -1, 3)],
+            ErrorKind::Unsupported(Operation::Write),
+        );
+    }
+}
+
+#[test]
+fn a_cached_read_layout_never_authorizes_a_write_or_skips_the_access_check() {
+    let mut script = modern(vec![raw(5)]);
+    script.push(variable(1, data(Scalar::NodeId(id(5001))), -1, 1));
+    let peer = Peer::writer(script);
+    let read = peer.read(1).unwrap();
+    assert_eq!(
+        read.items().first().unwrap().outcome().as_ref().unwrap(),
+        &expected(5)
+    );
+    let response = peer.write(expected(6)).unwrap();
+    rejection(response.results().first().unwrap(), ErrorKind::AccessDenied);
+    peer.assert_done();
+}
+
+#[test]
+fn a_writable_layout_never_authorizes_another_variable_with_the_same_type() {
+    let peer = Peer::writer(vec![
+        writable(),
+        definition(),
+        variable(2, data(Scalar::NodeId(id(5001))), -1, 1),
+        Reply::Write(vec![(1, raw(7))]),
+    ]);
+    let request = WriteRequest::builder(peer.connection.limits())
+        .item(tag("allowed", "ns=1;i=1"), expected(7))
+        .item(tag("denied", "ns=1;i=2"), expected(8))
+        .build()
+        .unwrap();
+    let response = block_on_with(&peer.clock, peer.connection.write(request)).unwrap();
+    let [first, second] = response.results() else {
+        panic!("two outcomes")
+    };
+    assert!(matches!(first.outcome(), WriteOutcome::Confirmed));
+    rejection(second, ErrorKind::AccessDenied);
+    peer.assert_done();
+}
+
+#[test]
+fn a_write_refuses_namespace_zero_encodings_unions_and_custom_field_types() {
+    let plain = StructureType::StructureTypeStructure;
+    let builtin = NodeId::numeric(0, 7);
+    for service in [
+        layout(NodeId::numeric(0, 0), plain, builtin.clone()),
+        layout(NodeId::numeric(0, 122), plain, builtin.clone()),
+        layout(id(5002), StructureType::StructureTypeUnion, builtin),
+        layout(id(5002), plain, id(5009)),
+    ] {
+        let definition = object(
+            NodeId::numeric(0, 122),
+            ExtensionBody::Known(Box::new(service)),
+        );
+        assert_refusal(
+            vec![writable(), Reply::Read(5001, 23, vec![definition])],
+            ErrorKind::Unsupported(Operation::Write),
+        );
+    }
+}
+
+fn legacy(xml: &[u8]) -> Vec<Reply> {
+    vec![
+        writable(),
+        Reply::Read(5001, 23, vec![missing()]),
+        Reply::Link(5001, 38, Some(5002)),
+        Reply::Link(5002, 39, Some(5003)),
+        Reply::Read(
+            5003,
+            13,
+            vec![data(Scalar::String(UaString::new("Reading")))],
+        ),
+        Reply::Link(5003, 47, Some(5004)),
+        Reply::Read(
+            5004,
+            13,
+            vec![data(Scalar::ByteString(UaByteString::new(xml.to_vec())))],
+        ),
+    ]
+}
+
+#[test]
+fn legacy_writes_find_the_default_binary_encoding_without_reading_the_variable_value() {
+    let xml = br#"<b:TypeDictionary xmlns:b="http://opcfoundation.org/BinarySchema/">
+        <b:StructuredType Name="Reading"><b:Field Name="Counter" TypeName="b:UInt32"/></b:StructuredType>
+    </b:TypeDictionary>"#;
+    let mut script = legacy(xml);
+    script.push(Reply::Write(vec![(1, raw(90))]));
+    let peer = Peer::writer(script);
+    assert_eq!(peer.write(expected(90)).unwrap().confirmed_count(), 1);
+    peer.assert_done();
+}
+
+#[test]
+fn unresolved_or_unusable_dictionaries_produce_write_errors_without_transmission() {
+    let unsupported = ErrorKind::Unsupported(Operation::Write);
+    assert_refusal(
+        vec![
+            writable(),
+            Reply::Read(5001, 23, vec![missing()]),
+            Reply::Link(5001, 38, None),
+        ],
+        unsupported,
+    );
+    assert_refusal(
+        vec![
+            writable(),
+            Reply::Read(5001, 23, vec![missing()]),
+            Reply::Link(5001, 38, Some(5002)),
+            Reply::Link(5002, 39, None),
+        ],
+        unsupported,
+    );
+    let unsupported_type = br#"<b:TypeDictionary xmlns:b="http://opcfoundation.org/BinarySchema/">
+        <b:StructuredType Name="Reading"><b:Field Name="Counter" TypeName="b:DateTime"/></b:StructuredType>
+    </b:TypeDictionary>"#;
+    assert_refusal(legacy(unsupported_type), unsupported);
+    assert_refusal(legacy(b"<broken"), ErrorKind::MalformedData);
+}
+
+#[test]
+fn timeout_during_write_metadata_fails_the_operation_before_transmission() {
+    let peer = Peer::writer(vec![writable(), Reply::PendingDefinition]);
+    let error = peer.write(expected(3)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Timeout);
+    assert_eq!(error.diagnostics().operation, Some(Operation::Write));
+    peer.assert_done();
+}
+
+#[test]
+fn cancellation_or_close_interrupts_write_metadata_before_transmission() {
+    for closing in [false, true] {
+        let mut script = vec![writable(), Reply::PendingDefinition];
+        if closing {
+            script.push(Reply::Close);
+        }
+        let peer = Peer::writer(script);
+        let start = crate::Clock::now(&peer.clock);
+        let token = CancellationToken::new();
+        let request = WriteRequest::builder(peer.connection.limits())
+            .item(tag("sample", "ns=1;i=1"), expected(5))
+            .cancel(token.clone())
+            .build()
+            .unwrap();
+        let mut send = peer.connection.write(request);
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(send.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(peer.remaining.lock().unwrap().len(), usize::from(closing));
+        if closing {
+            let mut close = peer.connection.close();
+            assert!(close.as_mut().poll(&mut cx).is_pending());
+            let error = block_on_with(&peer.clock, send).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Disconnected);
+            block_on_with(&peer.clock, close).unwrap();
+        } else {
+            token.cancel();
+            let error = block_on_with(&peer.clock, send).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Cancelled);
+            assert_eq!(error.diagnostics().operation, Some(Operation::Write));
+        }
+        assert_eq!(crate::Clock::now(&peer.clock), start);
+        peer.assert_done();
+    }
 }
