@@ -2,7 +2,11 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroUsize;
 
-use crate::{CancellationToken, Deadline, ErrorKind, PlcError, ResourceLimits, Result, TagId};
+use std::sync::Arc;
+
+use crate::{
+    BrowseNode, CancellationToken, Deadline, ErrorKind, PlcError, ResourceLimits, Result, TagId,
+};
 
 /// A named opaque protocol query. Blank text requests the driver's default starting node.
 ///
@@ -58,6 +62,25 @@ impl fmt::Debug for BrowseQuery {
     }
 }
 
+#[derive(Clone)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "internal predicate shared with the response builder, not part of the facade"
+)]
+pub(super) struct BrowseFilter(Arc<dyn Fn(&BrowseNode) -> bool + Send + Sync>);
+
+impl fmt::Debug for BrowseFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("BrowseFilter(..)")
+    }
+}
+
+impl BrowseFilter {
+    pub(super) fn accepts(&self, node: &BrowseNode) -> bool {
+        (self.0)(node)
+    }
+}
+
 /// Immutable named browse queries, bounded before any driver performs I/O.
 ///
 /// No explicit deadline means the connection supplies its request timeout. An override
@@ -69,6 +92,7 @@ pub struct BrowseRequest {
     max_nodes: NonZeroUsize,
     deadline: Option<Deadline>,
     cancel: Option<CancellationToken>,
+    filter: Option<BrowseFilter>,
 }
 
 impl BrowseRequest {
@@ -93,8 +117,13 @@ impl BrowseRequest {
             max_nodes: limits.max_browse_nodes(),
             deadline: None,
             cancel: None,
+            filter: None,
             error: None,
         }
+    }
+
+    pub(super) const fn filter(&self) -> Option<&BrowseFilter> {
+        self.filter.as_ref()
     }
 
     /// Named queries in original caller order.
@@ -133,6 +162,7 @@ pub struct BrowseRequestBuilder {
     max_nodes: NonZeroUsize,
     deadline: Option<Deadline>,
     cancel: Option<CancellationToken>,
+    filter: Option<BrowseFilter>,
     error: Option<PlcError>,
 }
 
@@ -179,6 +209,22 @@ impl BrowseRequestBuilder {
         self
     }
 
+    /// Replace the result predicate for all queries. The default accepts every node.
+    ///
+    /// Response assembly calls this once per node after validation, children before
+    /// parents. Rejecting a parent removes its entire subtree. Retained nodes keep
+    /// their original order with corrected parent indices. Filtering does not reduce
+    /// network work, refund node budgets, or clear a truncation flag. The callback
+    /// runs synchronously on the caller's task and should be brief and nonblocking.
+    #[must_use = "build and validate the retained changes"]
+    pub fn filter(
+        mut self,
+        predicate: impl Fn(&BrowseNode) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.filter = Some(BrowseFilter(Arc::new(predicate)));
+        self
+    }
+
     /// Require at least one query and return the first validation error, if any.
     ///
     /// # Errors
@@ -199,6 +245,7 @@ impl BrowseRequestBuilder {
             max_nodes: self.max_nodes,
             deadline: self.deadline,
             cancel: self.cancel,
+            filter: self.filter,
         })
     }
 }
