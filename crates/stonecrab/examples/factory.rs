@@ -86,6 +86,12 @@ fn devices_from_profiles(
 }
 
 fn factory(registry: &DriverRegistry, modbus: u16, rtu: u16, opcua: u16) -> Result<Vec<Device>> {
+    if modbus == rtu || modbus == opcua || rtu == opcua {
+        return Err(PlcError::new(
+            ErrorKind::InvalidConfig,
+            "three distinct loopback ports are required",
+        ));
+    }
     let options = "address-convention=plc4x&default-unit-identifier=1&access=read-only&request-timeout-ms=750";
     let tcp = format!("modbus-tcp://127.0.0.1:{modbus}?{options}");
     let conveyor = format!("modbus-rtu:tcp://127.0.0.1:{rtu}?{options}");
@@ -363,7 +369,12 @@ mod tests {
             for (status, quality) in [(0, Quality::Good), (1, Quality::Bad)] {
                 let mut response = ReadResponse::builder(&request, now, now);
                 for tag in request.items() {
-                    let word = if tag.id().as_str().ends_with(".fault") {
+                    let word = if tag
+                        .id()
+                        .as_str()
+                        .split_once('.')
+                        .is_some_and(|(_, field)| field == "fault")
+                    {
                         status
                     } else {
                         1
@@ -419,11 +430,42 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "sim")]
+    #[test]
+    fn network_protocols_cannot_share_a_port() {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock::default());
+        let registry = drivers(&clock).unwrap();
+        for (tcp, rtu, ua) in [(1, 1, 2), (1, 2, 1), (2, 1, 1)] {
+            let error = factory(&registry, tcp, rtu, ua).err().unwrap();
+            assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+        }
+    }
+
+    #[test]
+    fn mismatched_profile_and_address_convention_fail_before_connecting() {
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock::default());
+        let registry = drivers(&clock).unwrap();
+        let boiler = include_str!("../../../interop/factory/profiles/boiler.toml");
+        let url = "modbus-tcp://127.0.0.1:15020?address-convention=zero-based";
+        let error = devices_from_profiles(&registry, &[(url, boiler)])
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn finite_polling_reports_and_recovers_from_a_bad_item() {
+    async fn cancelled_worker_fails_the_run() {
+        let mut jobs = JoinSet::new();
+        jobs.spawn(std::future::pending()).abort();
+        let error = finish(jobs, Expect::Observe).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Internal);
+    }
+
+    #[cfg(feature = "sim")]
+    use stonecrab::sim::{FailureStep, SimDevice, SimDriver, SimTag};
+
+    #[cfg(feature = "sim")]
+    fn fixture() -> (Arc<dyn Clock>, Device, Arc<SimDevice>) {
         use stonecrab::PlcValue;
-        use stonecrab::sim::{FailureStep, SimDevice, SimDriver, SimTag};
         let profile = r#"
             id = "bench"
             schema_version = 1
@@ -452,6 +494,13 @@ mod tests {
             .unwrap()
             .pop()
             .unwrap();
+        (clock, device, bench)
+    }
+
+    #[cfg(feature = "sim")]
+    #[tokio::test(start_paused = true)]
+    async fn finite_polling_reports_and_recovers_from_a_bad_item() {
+        let (clock, device, bench) = fixture();
         let end = Instant::now()
             .checked_add(Duration::from_millis(350))
             .unwrap();
@@ -470,5 +519,100 @@ mod tests {
         assert_eq!(report.observations, 4, "polls at 0, 100, 200 and 300 ms");
         assert_eq!(report.degraded, 1, "one failed item");
         assert!(report.recovered && report.healthy(1), "next poll is fresh");
+    }
+
+    #[cfg(feature = "sim")]
+    #[tokio::test(start_paused = true)]
+    async fn link_loss_reopens_and_read_failures_remain_visible() {
+        let (clock, device, bench) = fixture();
+        let ok = FailureStep::Delay(Duration::ZERO);
+        bench
+            .push_failures([
+                FailureStep::Disconnect, // connect fails
+                ok.clone(),
+                ok.clone(),              // reconnect, first read
+                FailureStep::Disconnect, // link lost on second read
+                ok,
+                FailureStep::Backpressure, // reconnect, whole read fails
+            ])
+            .unwrap();
+        let end = Instant::now()
+            .checked_add(Duration::from_millis(550))
+            .unwrap();
+        let report = sample(device, clock, Duration::from_millis(100), end)
+            .await
+            .unwrap();
+        assert_eq!(report.failures, 3, "startup, dropped link, refused read");
+        assert!(
+            report.recovered && report.healthy(1),
+            "a new session has fresh data"
+        );
+    }
+
+    #[cfg(feature = "sim")]
+    #[tokio::test(start_paused = true)]
+    async fn invalid_polling_interval_propagates_from_worker() {
+        let (clock, device, _) = fixture();
+        let error = poll_all(
+            vec![device],
+            clock,
+            Duration::ZERO,
+            Duration::from_millis(100),
+            Expect::Observe,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+    }
+
+    #[cfg(feature = "sim")]
+    #[tokio::test(start_paused = true)]
+    async fn deadline_covers_connect_and_reconnect_delay() {
+        let interval = Duration::from_millis(100);
+        for failures in [
+            vec![FailureStep::Timeout],
+            vec![FailureStep::Disconnect],
+            vec![FailureStep::Delay(Duration::ZERO), FailureStep::Disconnect],
+        ] {
+            let (clock, device, bench) = fixture();
+            bench.push_failures(failures).unwrap();
+            let end = Instant::now()
+                .checked_add(Duration::from_millis(20))
+                .unwrap();
+            let report = sample(device, clock, interval, end).await.unwrap();
+            assert!(
+                !report.healthy(1),
+                "the run timed out before the first sample"
+            );
+            assert_eq!(report.observations, 0, "no invented values");
+        }
+    }
+
+    #[cfg(feature = "sim")]
+    #[tokio::test(start_paused = true)]
+    async fn every_device_must_recover_for_the_fault_scenario_to_pass() {
+        use FailureStep::{Delay, Disconnect};
+        let interval = Duration::from_millis(100);
+        let duration = Duration::from_millis(350);
+        for (expect, count, accepted) in [
+            (Expect::Observe, 0, true),
+            (Expect::Good, 0, true),
+            (Expect::Good, 1, false),
+            (Expect::Recovery, 0, false),
+            (Expect::Recovery, 1, false),
+            (Expect::Recovery, 2, true),
+        ] {
+            let (clock, first, a) = fixture();
+            let (_, second, b) = fixture();
+            for device in [a, b].into_iter().take(count) {
+                device
+                    .push_failures([Delay(Duration::ZERO), Delay(Duration::ZERO), Disconnect])
+                    .unwrap();
+            }
+            let ok = poll_all(vec![first, second], clock, interval, duration, expect)
+                .await
+                .unwrap();
+            assert_eq!(ok, accepted, "{count} devices recovered");
+        }
     }
 }
