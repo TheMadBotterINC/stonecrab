@@ -358,14 +358,14 @@ variable through the discovered address. Unsupported wire types return per-item
 errors. A separate Objects walk checks truncation under a one-node budget.
 
 The S115 test `opcua_interop_change_of_state_subscription_reports_the_counter`
-opens a dedicated Session. It requests the counter and a missing node in the
+uses the public driver to request the counter and a missing node in the
 same subscription. The missing tag must report BadNodeIdUnknown. Two successive
 counter values must increase and carry Good status and both timestamps.
-The receiver drives Publish and the test closes the Session with subscription
-deletion enabled.
+The receiver drives Publish. Closing the connection with the stream active
+requests server deletion and ends delivery without an error.
 
 The S116–S117 test `opcua_interop_three_subscriptions_on_distinct_tags_route_correctly`
-creates three subscriptions on one anonymous None Session. The test receives the
+uses `Connection::subscribe` three times on one anonymous None Session. The test receives the
 first values in reverse creation order and checks tag, type, status and timestamps.
 It drops the middle stream (`scalar/Int32`) and concurrently receives increasing
 `counter` and `ServerStatus.CurrentTime` values past the requested two-second

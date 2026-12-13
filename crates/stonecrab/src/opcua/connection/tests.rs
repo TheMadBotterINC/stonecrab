@@ -1424,19 +1424,13 @@ async fn next_counter(stream: &mut crate::Subscription) -> u32 {
 #[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
 async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
     let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
-    let clock: Arc<dyn Clock> = Arc::new(crate::transport::SystemClock::default());
-    let driver = OpcuaDriver::new().with_clock(Arc::clone(&clock));
-    let config = driver.parse_config(&uri).unwrap();
-    let deadline = || Deadline::after(clock.now(), Duration::from_secs(5)).unwrap();
-    let cancel = CancellationToken::new();
-    let session = Arc::new(
-        driver
-            .open_session(&config, deadline(), &cancel)
-            .await
-            .unwrap(),
-    );
+    let driver = OpcuaDriver::new();
+    let connection = driver
+        .connect(driver.parse_config(&uri).unwrap())
+        .await
+        .unwrap();
     let request = crate::SubscribeRequest::builder(
-        *config.limits(),
+        connection.limits(),
         crate::SubscriptionKind::ChangeOfState,
         crate::QueuePolicy::Backpressure,
     )
@@ -1453,10 +1447,7 @@ async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
     ))
     .build()
     .unwrap();
-    let mut stream =
-        crate::opcua::pump::subscribe(Arc::clone(&session), Arc::clone(&clock), &config, request)
-            .await
-            .unwrap();
+    let mut stream = connection.subscribe(request).await.unwrap();
     assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
     assert_eq!(stream.refused().len(), 1);
     let missing = stream
@@ -1466,8 +1457,17 @@ async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
     assert_eq!(missing.status().unwrap().code(), 0x8034_0000);
     let first = next_counter(&mut stream).await;
     assert!(next_counter(&mut stream).await > first);
+    connection.close().await.unwrap();
+    assert_eq!(connection.state(), ConnectionState::Closed);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(event) = stream.recv().await.unwrap() {
+            assert_eq!(event.tag().as_str(), "counter");
+        }
+    })
+    .await
+    .expect("closing must end the stream after draining queued changes");
+    assert_eq!(stream.end_reason(), None);
     assert_eq!(stream.unsubscribe(), crate::LossCounters::default());
-    session.close(deadline(), &cancel).await.unwrap();
 }
 
 async fn next_server_time(stream: &mut crate::Subscription) -> crate::PlcDateTime {
@@ -1531,15 +1531,16 @@ async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
         .unwrap();
     let deadline = || Deadline::after(clock.now(), Duration::from_secs(5)).unwrap();
     let cancel = CancellationToken::new();
-    let session = Arc::new(
-        driver
-            .open_session(&config, deadline(), &cancel)
-            .await
-            .unwrap(),
-    );
+    // Keep access to the underlying lane for the renewal and final deletion checks.
+    let session = driver
+        .open_session(&config, deadline(), &cancel)
+        .await
+        .unwrap();
+    let connection = OpcuaConnection::new(session, driver, config, Arc::clone(&clock));
+    let session = connection.current();
     let subscribe = |name: &str, address: &str| {
         let request = crate::SubscribeRequest::builder(
-            *config.limits(),
+            connection.limits(),
             crate::SubscriptionKind::ChangeOfState,
             crate::QueuePolicy::Backpressure,
         )
@@ -1552,7 +1553,7 @@ async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
         )
         .build()
         .unwrap();
-        crate::opcua::pump::subscribe(Arc::clone(&session), Arc::clone(&clock), &config, request)
+        connection.subscribe(request)
     };
     let mut counter = subscribe("counter", "ns=1;s=counter;UDINT").await.unwrap();
     let mut fixed = subscribe("constant", "ns=1;s=scalar/Int32;DINT")
@@ -1608,5 +1609,5 @@ async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
         crate::LossCounters::default()
     );
     assert_no_subscriptions(&session, deadline(), &cancel).await;
-    session.close(deadline(), &cancel).await.unwrap();
+    connection.close().await.unwrap();
 }
