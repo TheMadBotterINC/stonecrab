@@ -4,12 +4,10 @@ in neither `default` nor `full`, as `tls` is (decision E17, ADR-0034), and it ne
 `transport` feature. The module is being built in slices (milestone M3, ADR-0034). It currently has the
 address grammar, public `OpcuaDriver`, binary codecs, generated services, TCP framing,
 None and the three modern RSA policies for channel/session setup and a bounded request lane. End-to-end scalar Read is available since S92; S95 adds extended values, arrays and matrices.
-The 23 pinned upstream vectors introduced by S93 now have 17 byte-exact round-trips,
-one existing numeric `NodeId` canonicalization and five exact disabled-service refusals
-(S100 enables the two write bodies).
-The notification envelope round-trip preserves an opaque body; full service/type support
-remains its later slices. The independent XML adapter and fixtures are repository-only;
-no runtime behavior changes in S93.
+All 23 pinned upstream codec vectors introduced in S93 now round-trip. There are
+22 byte-exact matches and one canonical numeric `NodeId` in a Read. S115 decodes
+the data change body (encoding id 811) in Publish. EventFilter and
+EventNotificationList remain opaque. The XML adapter and fixtures are repository-only.
 S94 adds bounded MSG splitting/reassembly under the existing request lane. A large request
 is preflighted before any bytes are sent, C/F chunks keep their request id and advance
 sequence numbers, and a peer ABORT fails only its request with the exact status. Partial
@@ -28,19 +26,20 @@ socket and starts no discovery.
 | Built-in types of the binary encoding: String, `ByteString`, Guid, `DateTime`, `StatusCode`, `NodeId`, `ExpandedNodeId`, `QualifiedName`, `LocalizedText` (crate-private) | build-tested |
 | Recursive and open types of the binary encoding: Variant (25 types, arrays, dimensions), `DataValue`, `DiagnosticInfo`, the `ExtensionObject` envelope with Raw, Xml and Null bodies, bounded in depth and in array counts (crate-private) | build-tested |
 | TCP framing: the 8-byte header, HEL, ACK, ERR, OPN, CLO and MSG bodies, the asymmetric header of policy None, the symmetric and sequence headers, and a bounded chunk `Framer` (crate-private) | build-tested |
-| Generated 37-case connection/read/write/discovery/identity/browse service bodies and 274 status names; Known `ExtensionObject` dispatch (crate-private) | build-tested |
+| Generated 50-case connection/read/write/discovery/identity/browse and change-of-state service bodies and 274 status names; Known `ExtensionObject` dispatch (crate-private) | build-tested |
 | Bounded service exchange lane: correlation, sender priority, headers, sequence/channel/token checks, ERR and `ServiceFault` (crate-private) | build-tested |
 | Policy-None HEL/ACK, OPN Issue, CLO and counter handoff (crate-private) | interoperability-tested with open62541 |
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
-| Native subscriptions | planned |
+| Public native subscriptions | planned |
+| Dedicated-session change-of-state exchange (test builds only) | interoperability-tested with open62541 |
 | Bounded PEM client key loading (RSA PKCS#8), certificate chain/thumbprint and SAN application URI | build-tested |
 | Asymmetric OPN signing/encryption and remote-key binding (crate-private) | interoperability-tested with open62541 for all three modern policies |
 | Server trust preparation: explicit opt-out, PEM/DER store, constant-time pin and fail-closed verifier (crate-private) | build-tested |
 | All three modern policies in SIGN/`SIGN_ENCRYPT`, secure discovery and session certificate proofs | interoperability-tested with open62541 |
-| Protected user tokens and renewal | planned |
+| Protected user tokens and renewal | interoperability-tested with open62541 |
 | Independent-server scalar Read interoperability | verified with open62541 |
 | Hardware verification | planned |
 
@@ -186,6 +185,9 @@ opcua:tcp://[2001:db8::10]:4840/ua/server
   accept decimal `UInt32` values with defaults 65536, 1000000 and 64. Zero removes that
   protocol ceiling only; the finite core response budget, deadline and cancellation
   remain effective. These limits also apply when filtering.
+- `subscription-queue-size` accepts a decimal `UInt32` and defaults to 1. This is the
+  server queue for a monitored item. It is independent of the local receiver queue.
+  The current OPC UA driver parses this setting while subscriptions remain test-only.
 - Every other key is `InvalidConfig`, and so is a key written twice. That includes the keys
   the framework fills (`protocol-code`, `transport-code`, `transport-config`), the
   credentials a connection string must not carry (`username`, `password`; they arrive in
@@ -275,7 +277,7 @@ and 7.1) that the secure channel of slice S90 will drive through a `FramedTransp
 ## Generated service bodies
 Since S88, the uniform service layer is generated from the three pinned PLC4X models
 under `upstream/mspec/opcua/`. The production output is private to this crate. There are
-22 enabled cases covering channel/session setup and Read, with first-party positive and
+50 enabled cases including subscription setup and Publish, with first-party positive and
 negative vectors under `fixtures/opcua/services`, deterministic regeneration and the
 `fuzz_opcua_service` target. Generated code has vector coverage; all handwritten OPC UA
 code keeps its 100% line coverage floor.
@@ -288,8 +290,16 @@ and length measurement use a bounded temporary encoding of at most 16 MiB. Priva
 constructors must pair each Known body with its matching encoding id.
 
 `StatusCode` keeps its exact number and can name the 274 generated known values; an
-unrecognized number has no invented name. This adds codec support only. Network services
-and independent-server evidence remain planned for later slices.
+unrecognized number has no invented name.
+
+### Change-of-state exchange in tests
+
+The private S115 client uses one dedicated Session. It creates Reporting items,
+keeps per-tag device refusals and adopts the revised publishing interval for tags
+without an override. Each call to `recv` drives the producer. A Publish is acknowledged
+only after its changes have entered the bounded queue. Keep-alives do not advance the
+sequence. The test closes the Session with deletion enabled. Public subscriptions
+still need shared-session routing, renewal and independent deletion.
 
 ## Service exchange lane
 Since S89, an established policy-None channel can exchange services through a private,

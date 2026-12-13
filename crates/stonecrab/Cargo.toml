@@ -31,7 +31,7 @@ transport = ["dep:tokio"]
 # rustls on the ring provider, TLS 1.3 and 1.2, trust anchors from the caller (ADR-0032). Off by
 # default; needs the transport.
 tls = ["transport", "dep:rustls", "dep:tokio-rustls"]
-# The OPC UA client (`stonecrab::opcua`, ADR-0034): public anonymous None connect/read/close. Off by
+# The OPC UA client (`stonecrab::opcua`, ADR-0034): public connect/read/write/browse/close. Off by
 # default and not part of `full`, as `tls` is (decision E17); needs the transport. The
 # native crypto foundation is optional with this feature (S101, ADR-0035/0039).
 opcua = ["transport", "dep:getrandom", "dep:tracing", "dep:aws-lc-rs", "dep:aws-lc-sys", "dep:rustls-webpki", "dep:rustls-pki-types"]

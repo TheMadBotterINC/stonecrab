@@ -221,7 +221,7 @@ against vectors, not a hand codec.
 | OPCUA-WIRE-REQUEST-MATCH | `submit()` assigns request ids and sequence numbers, encodes and chunks the request, and matches the response by request id (Conv:369-487). | Responses are matched by request id; a response with an unknown request id is discarded and counted, never delivered to another request. | implemented | `opcua_a_response_is_matched_by_request_id`, `opcua_a_response_with_an_unknown_request_id_is_discarded` |
 | OPCUA-WIRE-REQUEST-HEADER | RequestHeader carries the authentication token, timestamp, request handle and `timeoutHint` (default `request-timeout-ms`) (Conv:642-660). | The same header fields; the timestamp comes from the injected clock. | implemented | `opcua_request_header_carries_token_timestamp_handle_and_hint` |
 | OPCUA-WIRE-SERVICE-FAULT | A ServiceFault response becomes a `PlcProtocolException` carrying the status name (Conv:564-572). | A ServiceFault becomes a typed device error carrying the status name and its numeric code; it is not a transport error and is not retried. | implemented | `opcua_a_service_fault_is_a_device_error_with_the_status_name`, `opcua_a_service_fault_is_not_retried` |
-| OPCUA-WIRE-SERVICES-USED | The hand-written code builds only ActivateSession, BrowseNext, Browse, CloseSecureChannel, CloseSession, CreateMonitoredItems, CreateSession, CreateSubscription, DeleteSubscriptions, GetEndpoints, OpenSecureChannel, Publish, Read and Write requests (Conn:379-384). | The M3 codec will implement exactly these fourteen services. S93 checks the current subset against the pinned corpus, with seven named disabled-service refusals and one opaque notification envelope; this does not close full service parity. | planned (M3) | `planned:opcua_the_fourteen_services_round_trip_through_the_codec`, `planned:opcua_upstream_vector_service_request_bytes_match` |
+| OPCUA-WIRE-SERVICES-USED | The hand-written code builds only ActivateSession, BrowseNext, Browse, CloseSecureChannel, CloseSession, CreateMonitoredItems, CreateSession, CreateSubscription, DeleteSubscriptions, GetEndpoints, OpenSecureChannel, Publish, Read and Write requests (Conn:379-384). | The S115 codec supports thirteen of the fourteen services and all 23 pinned upstream vectors. DeleteSubscriptions remains S117. The Publish data change body is decoded and event bodies remain opaque. | planned (M3) | `planned:opcua_the_fourteen_services_round_trip_through_the_codec`, `planned:opcua_upstream_vector_service_request_bytes_match` |
 
 ## Security policies
 One row per `SecurityPolicy` constant (Pol:29-76). Each constant supplies the policy URI,
@@ -655,7 +655,7 @@ S89–S123 as their owners. No OPC UA connection, session or network read is adv
 
 | Row id | Upstream behavior (file:line) | Stonecrab behavior | Status | Test ids |
 | --- | --- | --- | --- | --- |
-| OPCUA-CODEC-SERVICE-SUBSET | `opc-manual.mspec`: ExtensionObjectDefinition, pinned source | Generated 37-case connection/read/write/discovery/identity/browse body closure (S112 adds eight Browse/BrowseNext cases plus BrowseDirection and NodeClass), little-endian fields, bounded external types, null versus empty preserved, shared depth budget; all other cases refused by the dispatcher. Private code only. | implemented | `opcua_every_generated_service_has_positive_and_negative_vectors`, `opcua_recognized_malformed_bodies_never_fall_back_to_raw`, `opcua_generated_external_recursion_fits_a_two_mib_stack`, fuzz target `fuzz_opcua_service` |
+| OPCUA-CODEC-SERVICE-SUBSET | `opc-manual.mspec`: ExtensionObjectDefinition, pinned source | Generated 50-case body closure through S115, including CreateSubscription, CreateMonitoredItems, Publish and DataChangeNotification, little-endian fields, bounded external types, null versus empty preserved, shared depth budget; all other cases refused by the dispatcher. Private code only. | implemented | `opcua_every_generated_service_has_positive_and_negative_vectors`, `opcua_recognized_malformed_bodies_never_fall_back_to_raw`, `opcua_generated_external_recursion_fits_a_two_mib_stack`, fuzz target `fuzz_opcua_service` |
 | OPCUA-CODEC-KNOWN-BODY | OPC UA Part 6 5.2.2.15, `opc-manual.mspec`: ExtensionObject | Local namespace-zero numeric binary bodies dispatch to the generated subset; disabled/unknown/custom identities stay Raw. Recognized malformed bodies and trailing bytes are errors. Parse, write and length share the recursion/body budgets. | implemented | `opcua_disabled_and_unknown_bodies_remain_raw_and_preserve_identity`, `opcua_recognized_malformed_bodies_never_fall_back_to_raw`, `opcua_known_body_recursion_uses_one_shared_budget`, `opcua_known_body_cannot_exceed_the_binary_body_budget` |
 | OPCUA-CODEC-STATUS-NAMES | `opc-status.mspec`: OpcuaStatusCode, pinned source | Generated static source-name lookup; the hand codec keeps every raw u32, with None for unrecognized names. | implemented | `opcua_unknown_status_code_keeps_its_number` |
 
@@ -728,7 +728,7 @@ Lost/unusable exchange replies become Unknown without retries. Wrong verified re
 counts remain the explicit MalformedData error; callers must never infer safe replay.
 Custom structure writes remain S120. See [ADR-0038](../adr/0038-staged-opcua-writes.md)
 and [S100 evidence](../evidence/opcua-s100.md). The 23 upstream codec vectors now have
-17 byte-exact round-trips, one established NodeId canonicalization and five named refusals.
+17 byte-exact round-trips, one established NodeId canonicalization and five named refusals at S100. S115 supersedes those refusals.
 
 S100 treats an unexpected correlated service reply and an Uncertain Write status as
 Unknown, preserving a device status when present. Bad statuses remain typed rejections.
@@ -744,3 +744,16 @@ not claim a public driver browse operation in S112.
 S113 enables public browse and closes the six rows assigned above. The independent
 open62541 test reads back the variable addresses and checks the explicit refusals
 for unmapped wire values. Native subscriptions remain planned.
+
+
+## S114 and the S115 dedicated-session test (2026-12-13)
+
+The core now accepts native options and reports remote loss, setup refusals and a
+typed end. The queue size configuration row is implemented. Driver subscription
+rows stay planned until the public operation is available. The private producer
+is tested by `opcua_interop_change_of_state_subscription_reports_the_counter`,
+`opcua_only_received_sequence_numbers_are_acknowledged` and the delivery cases.
+The expanded codec has independent positive and truncated vectors for all 50 cases.
+`opcua_upstream_vectors_all_round_trip_with_one_canonical_read` covers all 23
+upstream vectors and `opcua_upstream_publish_decodes_data_changes_and_keeps_event_bodies_opaque`
+checks the nested notification distinction.
