@@ -51,3 +51,35 @@ status changes and deletion. The 23 pinned upstream examples round-trip.
 The results cover local software peers. There was no physical device, hosted
 CI, release-duration fuzzing, cyclic reporting, event mapping or independent
 secure-channel subscription test in this run.
+
+## Local verification
+
+The final implementation through `de24ee9` passed the following local gates.
+The default suite skipped 98 cases. The open62541 selection ran separately.
+
+| Check | Result |
+| --- | --- |
+| `mise run check` | Formatting, strict Clippy, 2,735 nextest cases, 601 doctests, documentation and core-only build passed |
+| `interop/open62541/interop.sh run` | Server self-check, 23 selected cases and public read example passed |
+| `mise run features` | 59 combinations and the locked no-default build passed |
+| `mise run package` | Fresh Cargo home, archive build and 266-file manifest passed |
+| `mise run semver` | 202 applicable checks against 0.3.0 passed |
+| `mise run parity` | 425 rows resolved and all nine self-tests passed |
+
+`scripts/coverage-gate.sh` passed without changes to thresholds or exclusions.
+Intersecting added lines from `git diff --unified=0 ec4a3c6..de24ee9 -- crates/stonecrab/src`
+with the LCOV line records yielded 954 instrumented changed lines and zero misses.
+This count uses the repository's existing coverage scope, which excludes generated
+sources, test files, examples, benchmarks and fuzz targets.
+
+| Component | Lines covered | Coverage | Required |
+| --- | ---: | ---: | ---: |
+| Core | 7,859 / 7,859 | 100% | 100% |
+| Codec | 245 / 245 | 100% | 100% |
+| Simulator | 2,307 / 2,307 | 100% | 100% |
+| Modbus | 6,699 / 6,699 | 100% | 100% |
+| Sensors | 1,852 / 1,852 | 100% | 100% |
+| Boards | 511 / 511 | 100% | 100% |
+| Handwritten OPC UA | 12,658 / 12,658 | 100% | 100% |
+| Transport | 2,817 / 2,855 | 98.67% | 95% |
+| Testkit | 5,381 / 5,517 | 97.53% | 90% |

@@ -5,28 +5,40 @@ Implementation baseline: the commit that last modified this file
 (`git log -1 --format=%h -- STATUS.md`). Every alpha slice updates this file in
 its own commit; the slice log below records what each one landed.
 
-## Public typed browse and hardware-free acquisition (2026-12-13)
+## Shared OPC UA subscriptions (S116 and S117, 2026-12-13)
 
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
-This checkout adds public typed OPC UA browse, an offline profile validator and
-a [six-device virtual factory](interop/factory/README.md). Run `mise run factory`
-with Docker Compose to exercise Modbus TCP, RTU over TCP and OPC UA. The factory
-tests check all 19 measurements through both sensor faults and a lost connection.
-Uncertain OPC UA values and status fields now retain their quality after scaling.
+The opt-in OPC UA driver now supports native change-of-state subscriptions.
+See the [public example](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions)
+and [ADR-0054](docs/adr/0054-opcua-shared-publish.md).
 
-S113 enables public browse with batched variable metadata and child-first filtering.
-S114 adds the core native queue, per-tag options, remote loss counters, setup
-refusals and a typed end. S115 proves change-of-state delivery on one dedicated
-Session against open62541 in a test build. Public OPC UA subscriptions remain
-unsupported. The next protocol work is shared-session Publish routing and renewal
-(S116), followed by server deletion and disconnect handling (S117).
+Multiple receivers share one pending Publish and drive renewal while waiting.
+The driver retains per-tag refusals and counts server and local losses separately.
+Drop stops delivery and queues deletion. Use `unsubscribe_and_wait().await`
+to confirm cleanup. A lost transport ends streams with `Disconnected` and
+wakes connection watchers. The caller subscribes again on a fresh Session.
 
-The final local checks passed 2,690 tests and 599 doctests. All seven components
-with 100% line coverage requirements met them. Transport reached 98.74% and
-testkit reached 97.55%. The 22 open62541 interop cases ran separately.
-See the [evidence and test boundaries](docs/evidence/opcua-s113-s115.md).
-No physical device or hosted CI run is claimed. No release or tag was created.
+Local checks passed 2,735 tests, 601 doctests and 23 separate open62541 tests.
+All 954 instrumented lines changed since S115 were covered. All seven components
+requiring 100% line coverage met it. Transport reached 98.67% and testkit reached
+97.53%. The [verification record](docs/evidence/opcua-s116-s117.md) gives the
+test boundaries. No physical device, hosted CI or release is claimed.
+
+Next is S118, cyclic reporting and event subscriptions. Both currently return
+`Unsupported`. No background task runs while callers are idle.
+
+## Public typed browse and hardware-free acquisition (S113–S115, 2026-12-13)
+
+S113 added public typed browse with batched variable metadata and child-first
+filtering. S114 added the native queue and S115 verified the first dedicated
+Session against open62541. See the [original checks](docs/evidence/opcua-s113-s115.md).
+
+Run `mise run factory` with Docker Compose to exercise Modbus TCP, RTU over TCP
+and OPC UA against a [six-device virtual factory](interop/factory/README.md).
+The tests check all 19 measurements through both sensor faults and a lost
+connection. Uncertain OPC UA values and status fields retain their quality after
+scaling. The offline profile validator runs without a server.
 
 ## OPC UA browse walk (S112, 2026-11-05)
 
