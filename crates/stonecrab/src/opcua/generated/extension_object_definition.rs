@@ -345,6 +345,10 @@ pub(crate) enum ExtensionObjectDefinition {
         client_handle: u32,
         value: DataValue,
     },
+    StatusChangeNotification {
+        status: StatusCode,
+        diagnostic_info: DiagnosticInfo,
+    },
     SubscriptionAcknowledgement {
         subscription_id: u32,
         sequence_number: u32,
@@ -1510,10 +1514,7 @@ impl ExtensionObjectDefinition {
                 field: "ExtensionObjectDefinition.HistoryEventFieldList (disabled)",
                 value: i64::from(extension_id).cast_unsigned(),
             }),
-            820 => Err(ParseError::InvalidDiscriminator {
-                field: "ExtensionObjectDefinition.StatusChangeNotification (disabled)",
-                value: i64::from(extension_id).cast_unsigned(),
-            }),
+            820 => Self::parse_status_change_notification(reader, depth),
             823 => Self::parse_subscription_acknowledgement(reader),
             826 => Self::parse_publish_request(reader, depth),
             829 => Self::parse_publish_response(reader, depth),
@@ -3568,6 +3569,18 @@ impl ExtensionObjectDefinition {
         })
     }
 
+    fn parse_status_change_notification(
+        reader: &mut BoundedReader<'_>,
+        depth: Depth,
+    ) -> Result<Self, ParseError> {
+        let status = StatusCode::parse(reader, depth)?;
+        let diagnostic_info = DiagnosticInfo::parse(reader, depth)?;
+        Ok(Self::StatusChangeNotification {
+            status,
+            diagnostic_info,
+        })
+    }
+
     fn parse_subscription_acknowledgement(
         reader: &mut BoundedReader<'_>,
     ) -> Result<Self, ParseError> {
@@ -3865,6 +3878,9 @@ impl ExtensionObjectDefinition {
             }
             Self::MonitoredItemNotification { .. } => {
                 self.serialize_monitored_item_notification(writer, depth)
+            }
+            Self::StatusChangeNotification { .. } => {
+                self.serialize_status_change_notification(writer, depth)
             }
             Self::SubscriptionAcknowledgement { .. } => {
                 self.serialize_subscription_acknowledgement(writer)
@@ -5338,6 +5354,25 @@ impl ExtensionObjectDefinition {
         };
         writer.write_u32(*client_handle, ByteOrder::LittleEndian)?;
         value.serialize(writer, depth)
+    }
+
+    fn serialize_status_change_notification(
+        &self,
+        writer: &mut BoundedWriter,
+        depth: Depth,
+    ) -> Result<(), ParseError> {
+        let Self::StatusChangeNotification {
+            status,
+            diagnostic_info,
+        } = self
+        else {
+            return Err(ParseError::InvalidDiscriminator {
+                field: "ExtensionObjectDefinition.StatusChangeNotification",
+                value: 0,
+            });
+        };
+        status.serialize(writer, depth)?;
+        diagnostic_info.serialize(writer, depth)
     }
 
     fn serialize_subscription_acknowledgement(

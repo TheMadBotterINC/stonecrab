@@ -1,4 +1,4 @@
-# S115 / ADR-0034: the pinned connection, read, write, browse and data-change service closure.
+# S116 / ADR-0034: the pinned connection, read, write, browse and Publish service closure.
 protocol = "opcua"
 output = "crates/stonecrab/src/opcua"
 support_module = "crate::codec"
@@ -26,7 +26,7 @@ ExtensionObjectDefinition = [
   "CreateMonitoredItemsRequest", "CreateMonitoredItemsResponse",
   "CreateSubscriptionRequest", "CreateSubscriptionResponse",
   "NotificationMessage", "MonitoredItemNotification", "DataChangeNotification",
-  "SubscriptionAcknowledgement", "PublishRequest", "PublishResponse",
+  "StatusChangeNotification", "SubscriptionAcknowledgement", "PublishRequest", "PublishResponse",
 ]
 
 [external]

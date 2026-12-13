@@ -178,6 +178,11 @@ fn subscription_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
         ("NotificationMessage", 805, message),
         ("MonitoredItemNotification", 808, notification),
         ("DataChangeNotification", 811, change),
+        (
+            "StatusChangeNotification",
+            820,
+            [word(0x800A_0000), vec![0x20], word(0x8028_0000)].concat(),
+        ),
         ("SubscriptionAcknowledgement", 823, acknowledgement),
         ("PublishRequest", 826, publish),
         ("PublishResponse", 829, published),
@@ -458,11 +463,7 @@ fn local(id: u32) -> ExpandedNodeId {
 fn opcua_every_generated_service_has_positive_and_negative_vectors() {
     let mut all = vectors();
     all.extend(subscription_vectors());
-    assert_eq!(
-        all.len(),
-        50,
-        "S115 includes data change monitoring and publish"
-    );
+    assert_eq!(all.len(), 51, "S116 includes status change notifications");
     for (name, id, body) in all {
         assert_eq!(
             fixture(name, false),
@@ -546,6 +547,51 @@ fn opcua_subscription_vectors_seed_full_and_truncated_service_bodies() {
             body.pop();
         }
     }
+}
+
+#[test]
+fn opcua_status_change_is_decoded_inside_a_notification_message() {
+    let message = |truncated| {
+        let body = fixture("StatusChangeNotification", truncated);
+        let message = [
+            7_u32.to_le_bytes().to_vec(),
+            vec![0; 8],
+            1_i32.to_le_bytes().to_vec(),
+            envelope(820, &body),
+        ]
+        .concat();
+        parse(&envelope(805, &message))
+    };
+    let ExtensionBody::Known(message_body) = message(false).unwrap().body else {
+        panic!("expected a decoded notification message");
+    };
+    let ExtensionObjectDefinition::NotificationMessage {
+        sequence_number: 7,
+        notification_data: Some(objects),
+        ..
+    } = *message_body
+    else {
+        panic!("expected sequence 7");
+    };
+    let [
+        ExtensionObject {
+            body: ExtensionBody::Known(notification),
+            ..
+        },
+    ] = objects.as_slice()
+    else {
+        panic!("expected one decoded notification");
+    };
+    let ExtensionObjectDefinition::StatusChangeNotification {
+        status,
+        diagnostic_info,
+    } = notification.as_ref()
+    else {
+        panic!("expected a status change");
+    };
+    assert_eq!(status.0, 0x800A_0000);
+    assert_eq!(diagnostic_info.inner_status.unwrap().0, 0x8028_0000);
+    assert!(matches!(message(true), Err(ParseError::Truncated { .. })));
 }
 
 #[test]

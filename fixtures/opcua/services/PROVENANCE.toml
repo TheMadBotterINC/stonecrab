@@ -306,3 +306,9 @@ name = "PublishResponse"
 encoding_id = 829
 valid = "PublishResponse.hex"
 negative = "PublishResponse-truncated.hex"
+
+[[vector]]
+name = "StatusChangeNotification"
+encoding_id = 820
+valid = "StatusChangeNotification.hex"
+negative = "StatusChangeNotification-truncated.hex"
