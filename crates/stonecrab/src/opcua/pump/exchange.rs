@@ -92,6 +92,9 @@ impl Session {
             self.pump.terminate(Some(kind));
             // No other caller can safely reuse an uncorrelated Session.
             self.lane.fail(error);
+            if let Some(owner) = self.pump.owner.upgrade() {
+                owner.observe_failure();
+            }
         }
     }
 

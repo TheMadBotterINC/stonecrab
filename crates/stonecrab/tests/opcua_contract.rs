@@ -179,6 +179,7 @@ mod tests {
     }
 
     #[test]
+    // covers: OPCUA-SUB-STOP, OPCUA-QUIRK-ITEM-LOG-ONLY, OPCUA-DIV-ITEM-FAILURE
     fn opcua_public_change_of_state_reports_refusals_and_awaits_deletion() {
         let (clock, factory, device, connection) = native_connection();
         let request = monitoring(&*connection, SubscriptionKind::ChangeOfState)
@@ -243,6 +244,7 @@ mod tests {
     }
 
     #[test]
+    // covers: OPCUA-OP-RECONNECT, OPCUA-DIV-RECONNECT
     fn opcua_public_lost_publish_ends_the_stream_and_a_new_subscription_reconnects() {
         let (clock, factory, device, connection) = native_connection();
         let subscribe = || {
@@ -252,9 +254,15 @@ mod tests {
             block_on_with(&clock, connection.subscribe(request)).unwrap()
         };
         let mut old = subscribe();
+        let watch = connection.watch_state();
         device.disconnect();
         assert!(block_on_with(&clock, old.recv()).unwrap().is_none());
         assert_eq!(old.end_reason(), Some(ErrorKind::Disconnected));
+        assert!(matches!(
+            watch.current(),
+            ConnectionState::Reconnecting { attempt: 1, .. }
+        ));
+        assert_eq!(watch.current(), connection.state());
         assert_eq!(factory.opens().len(), 1);
         let mut fresh = subscribe();
         assert_eq!(factory.opens().len(), 2);

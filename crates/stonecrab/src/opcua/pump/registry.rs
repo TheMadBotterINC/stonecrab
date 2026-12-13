@@ -12,6 +12,7 @@ use crate::{ErrorKind, PlcError, Result, SubscriptionSender};
 
 #[derive(Default)]
 pub(in crate::opcua) struct Hub {
+    pub(in crate::opcua) owner: std::sync::Weak<crate::opcua::connection::Lifecycle>,
     registry: Mutex<Registry>,
     pub(super) engine: tokio::sync::Mutex<exchange::Engine>,
     pub(super) signal: Arc<Signal>,
@@ -252,4 +253,4 @@ impl Drop for Ticket {
 
 #[cfg(test)]
 #[cfg(feature = "testkit")]
-mod tests;
+pub(super) mod tests;

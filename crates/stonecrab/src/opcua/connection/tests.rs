@@ -1382,7 +1382,7 @@ fn opcua_idle_reopen_failure_and_close_during_activation_do_not_publish_a_sessio
 fn opcua_close_admission_prevents_an_expired_session_from_starting_recovery() {
     let (connection, clock, factory) = concrete(Rig::new());
     clock.advance(Duration::from_secs(120));
-    connection.state.set(ConnectionState::Closing);
+    connection.lifecycle.state.set(ConnectionState::Closing);
     let deadline = Deadline::after(clock.now(), Duration::from_secs(1)).unwrap();
     let error = block_on_with(
         &clock,
@@ -1519,6 +1519,7 @@ async fn assert_no_subscriptions(
 
 #[tokio::test]
 #[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+// covers: OPCUA-DIV-PUBLISH-ROUTING, OPCUA-SUB-STOP
 async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
     let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
     let clock: Arc<dyn Clock> = Arc::new(crate::transport::SystemClock::default());

@@ -35,59 +35,16 @@ struct Current {
     jitter: crate::transport::Jitter,
 }
 
-pub(super) struct OpcuaConnection {
+// A subscription can observe transport loss before the next connection operation.
+// Sessions hold a weak reference so an idle stream never keeps the connection alive.
+pub(super) struct Lifecycle {
     session: Mutex<Current>,
-    preparation: tokio::sync::Mutex<()>,
-    driver: OpcuaDriver,
-    config: crate::ConnectionConfig,
-    clock: Arc<dyn Clock>,
-    request_timeout: Duration,
-    limits: ResourceLimits,
     state: StateCell,
-    closing: AtomicBool,
-    operations_stopped: CancellationToken,
-    retry: crate::RetryPolicy,
-    access: crate::AccessPolicy,
+    reconnect: crate::ReconnectPolicy,
 }
 
-impl OpcuaConnection {
-    pub(super) fn new(
-        session: Session,
-        driver: OpcuaDriver,
-        config: crate::ConnectionConfig,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
-        Self {
-            session: Mutex::new(Current {
-                session: Arc::new(session),
-                attempts: 0,
-                jitter: crate::transport::Jitter::new(),
-            }),
-            preparation: tokio::sync::Mutex::new(()),
-            driver,
-            request_timeout: config.timeouts().request,
-            limits: *config.limits(),
-            retry: config.retry().clone(),
-            access: config.access(),
-            config,
-            clock,
-            state: StateCell::new(ConnectionState::Connected).0,
-            closing: AtomicBool::new(false),
-            operations_stopped: CancellationToken::new(),
-        }
-    }
-
-    pub(super) fn current(&self) -> Arc<Session> {
-        Arc::clone(
-            &self
-                .session
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .session,
-        )
-    }
-
-    fn observe_failure(&self) {
+impl Lifecycle {
+    pub(super) fn observe_failure(&self) {
         let (session, wakers) = {
             let mut current = self.session.lock().unwrap_or_else(PoisonError::into_inner);
             let Some(kind) = current.session.lane.failure_kind() else {
@@ -113,14 +70,11 @@ impl OpcuaConnection {
     ) -> Vec<std::task::Waker> {
         let next = if matches!(kind, ErrorKind::Disconnected | ErrorKind::Timeout) {
             let retry = current.attempts;
-            if self.config.reconnect().is_exhausted(retry) {
+            if self.reconnect.is_exhausted(retry) {
                 ConnectionState::Failed(ErrorKind::Disconnected)
             } else {
-                let delay = self
-                    .config
-                    .reconnect()
-                    .next_delay(retry, current.jitter.next_unit());
-                let now = self.clock.now();
+                let delay = self.reconnect.next_delay(retry, current.jitter.next_unit());
+                let now = current.session.clock.now();
                 current.attempts = retry.saturating_add(1);
                 ConnectionState::Reconnecting {
                     attempt: current.attempts,
@@ -132,14 +86,74 @@ impl OpcuaConnection {
         };
         self.state.replace_if(previous, next)
     }
+}
+
+pub(super) struct OpcuaConnection {
+    lifecycle: Arc<Lifecycle>,
+    preparation: tokio::sync::Mutex<()>,
+    driver: OpcuaDriver,
+    config: crate::ConnectionConfig,
+    clock: Arc<dyn Clock>,
+    request_timeout: Duration,
+    limits: ResourceLimits,
+    closing: AtomicBool,
+    operations_stopped: CancellationToken,
+    retry: crate::RetryPolicy,
+    access: crate::AccessPolicy,
+}
+
+impl OpcuaConnection {
+    pub(super) fn new(
+        mut session: Session,
+        driver: OpcuaDriver,
+        config: crate::ConnectionConfig,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let lifecycle = Arc::new_cyclic(|owner| {
+            session.pump.owner = std::sync::Weak::clone(owner);
+            Lifecycle {
+                session: Mutex::new(Current {
+                    session: Arc::new(session),
+                    attempts: 0,
+                    jitter: crate::transport::Jitter::new(),
+                }),
+                state: StateCell::new(ConnectionState::Connected).0,
+                reconnect: *config.reconnect(),
+            }
+        });
+        Self {
+            lifecycle,
+            preparation: tokio::sync::Mutex::new(()),
+            driver,
+            request_timeout: config.timeouts().request,
+            limits: *config.limits(),
+            retry: config.retry().clone(),
+            access: config.access(),
+            config,
+            clock,
+            closing: AtomicBool::new(false),
+            operations_stopped: CancellationToken::new(),
+        }
+    }
+
+    pub(super) fn current(&self) -> Arc<Session> {
+        Arc::clone(
+            &self
+                .lifecycle
+                .session
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .session,
+        )
+    }
 
     async fn ready(&self, deadline: Deadline, cancel: &CancellationToken) -> Result<Arc<Session>> {
         let preparation = async {
             crate::opcua::channel::within(self.clock.as_ref(), deadline, cancel, async { Ok(()) })
                 .await?;
-            self.observe_failure();
+            self.lifecycle.observe_failure();
             let session = self.current();
-            if self.state.current() == ConnectionState::Connected
+            if self.lifecycle.state.current() == ConnectionState::Connected
                 && !session.lane.expired(session.revised_timeout)
             {
                 session.flush_deletes(deadline, cancel).await?;
@@ -157,9 +171,9 @@ impl OpcuaConnection {
                     Ok(self.preparation.lock().await)
                 })
                 .await?;
-            self.observe_failure();
+            self.lifecycle.observe_failure();
             let session = self.current();
-            let previous = self.state.current();
+            let previous = self.lifecycle.state.current();
             if previous == ConnectionState::Connected {
                 if !session.lane.expired(session.revised_timeout) {
                     session.flush_deletes(deadline, cancel).await?;
@@ -173,8 +187,12 @@ impl OpcuaConnection {
                     return Ok(session);
                 }
                 let wakers = {
-                    let _current = self.session.lock().unwrap_or_else(PoisonError::into_inner);
-                    self.state.replace_if(
+                    let _current = self
+                        .lifecycle
+                        .session
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    self.lifecycle.state.replace_if(
                         previous,
                         ConnectionState::Reconnecting {
                             attempt: 1,
@@ -189,7 +207,7 @@ impl OpcuaConnection {
                     "OPC UA idle channel or session expired",
                 ));
             }
-            let reconnecting = self.state.current();
+            let reconnecting = self.lifecycle.state.current();
             let ConnectionState::Reconnecting { next_at, .. } = reconnecting else {
                 return Err(stopped_error());
             };
@@ -215,17 +233,22 @@ impl OpcuaConnection {
             }
             .await;
             match result {
-                Ok(session) => {
+                Ok(mut session) => {
+                    session.pump.owner = Arc::downgrade(&self.lifecycle);
                     let session = Arc::new(session);
                     let wakers = {
-                        let mut current =
-                            self.session.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut current = self
+                            .lifecycle
+                            .session
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
                         if self.operations_stopped.is_cancelled() {
                             return Err(stopped_error());
                         }
                         current.session = Arc::clone(&session);
                         current.attempts = 0;
                         let wakers = self
+                            .lifecycle
                             .state
                             .replace_if(reconnecting, ConnectionState::Connected);
                         drop(current);
@@ -239,9 +262,14 @@ impl OpcuaConnection {
                         || caller_bound && error.kind() == ErrorKind::Timeout)
                     {
                         let wakers = {
-                            let mut current =
-                                self.session.lock().unwrap_or_else(PoisonError::into_inner);
-                            let wakers = self.failed(&mut current, reconnecting, error.kind());
+                            let mut current = self
+                                .lifecycle
+                                .session
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner);
+                            let wakers =
+                                self.lifecycle
+                                    .failed(&mut current, reconnecting, error.kind());
                             drop(current);
                             wakers
                         };
@@ -402,7 +430,7 @@ impl OpcuaConnection {
         started: std::time::Instant,
         error: PlcError,
     ) -> PlcError {
-        self.observe_failure();
+        self.lifecycle.observe_failure();
         let category = match error.kind() {
             ErrorKind::InvalidAddress
             | ErrorKind::InvalidConfig
@@ -649,7 +677,7 @@ impl OpcuaConnection {
                 write::finish(request, local, started, self.clock.now())
             }
             Err(error) if transmitted => {
-                self.observe_failure();
+                self.lifecycle.observe_failure();
                 local.extend(write::unknown(tags, error.kind()));
                 write::finish(request, local, started, self.clock.now())
             }
@@ -658,13 +686,13 @@ impl OpcuaConnection {
     }
 
     async fn close_inner(&self) -> Result<()> {
-        let previous = self.state.current();
+        let previous = self.lifecycle.state.current();
         if previous == ConnectionState::Closed {
             return Ok(());
         }
         let _release = Release(self);
         let deadline = Deadline::after(self.clock.now(), self.request_timeout)?;
-        let watch = self.state.watch();
+        let watch = self.lifecycle.state.watch();
         if self.closing.swap(true, Ordering::AcqRel) {
             return crate::opcua::channel::within(
                 self.clock.as_ref(),
@@ -679,7 +707,11 @@ impl OpcuaConnection {
             )
             .await;
         }
-        wake_all(self.state.replace_if(previous, ConnectionState::Closing));
+        wake_all(
+            self.lifecycle
+                .state
+                .replace_if(previous, ConnectionState::Closing),
+        );
         self.operations_stopped.cancel();
         self.current()
             .close(deadline, &CancellationToken::new())
@@ -689,10 +721,10 @@ impl OpcuaConnection {
 
 impl Connection for OpcuaConnection {
     fn state(&self) -> ConnectionState {
-        self.state.current()
+        self.lifecycle.state.current()
     }
     fn watch_state(&self) -> StateWatch {
-        self.state.watch()
+        self.lifecycle.state.watch()
     }
     fn capabilities(&self) -> Capabilities {
         capabilities()
@@ -730,7 +762,7 @@ impl Drop for Release<'_> {
             ErrorKind::Disconnected,
             "OPC UA connection closed",
         ));
-        self.0.state.set(ConnectionState::Closed);
+        self.0.lifecycle.state.set(ConnectionState::Closed);
     }
 }
 
@@ -741,7 +773,7 @@ impl Drop for OpcuaConnection {
             ErrorKind::Disconnected,
             "OPC UA connection dropped",
         ));
-        self.state.set(ConnectionState::Closed);
+        self.lifecycle.state.set(ConnectionState::Closed);
     }
 }
 

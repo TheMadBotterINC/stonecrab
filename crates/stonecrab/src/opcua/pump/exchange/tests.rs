@@ -288,3 +288,57 @@ fn opcua_malformed_routing_is_distinct_from_a_failed_stream_delivery() {
     assert!(hub.lock().routes.contains_key(&8));
     assert!(engine.delivering.is_empty());
 }
+
+#[test]
+fn opcua_deferred_publish_preserves_sample_time_and_wakes_after_setup() {
+    let session = super::super::registry::tests::session();
+    let hub = &session.pump;
+    let mut engine = Engine::default();
+    let sampled = session.clock.now();
+    let _other = register(hub, 9, 36);
+    let mut cx = Context::from_waker(Waker::noop());
+    hub.lock().creating.insert(8);
+    engine
+        .route(hub, publish(8, 2, &[(35, 44)]), sampled)
+        .unwrap();
+    engine.advance(&session, false, &mut cx).unwrap();
+    assert!(engine.deferred.is_some());
+    hub.lock().creating.remove(&8);
+    let mut ready = register(hub, 8, 35);
+    engine.advance(&session, true, &mut cx).unwrap();
+    assert!(engine.publish.is_none());
+    assert!(engine.deferred.is_none());
+    expect_value(&mut ready, 44, sampled);
+    engine.advance(&session, false, &mut cx).unwrap();
+    assert!(engine.publish.is_none());
+}
+
+#[test]
+fn opcua_late_publish_is_discarded_only_for_ids_known_to_that_flight() {
+    let session = super::super::registry::tests::session();
+    let hub = &session.pump;
+    let _retired = register(hub, 8, 35);
+    let mut remaining = register(hub, 9, 36);
+    let mut engine = Engine::default();
+    engine.start(&session).unwrap();
+    hub.remove(8, None);
+    assert!(hub.lock().deleting.remove(&8));
+    let sampled = session.clock.now();
+    engine
+        .route(hub, publish(8, 1, &[(35, 7)]), sampled)
+        .unwrap();
+    assert!(engine.delivering.is_empty());
+    engine.start(&session).unwrap();
+    assert_eq!(
+        engine
+            .route(hub, publish(8, 2, &[]), sampled)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::MalformedData
+    );
+    engine
+        .route(hub, publish(9, 2, &[(36, 8)]), sampled)
+        .unwrap();
+    drain(&mut engine, hub);
+    expect_value(&mut remaining, 8, sampled);
+}

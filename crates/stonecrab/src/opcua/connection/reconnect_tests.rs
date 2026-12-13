@@ -79,7 +79,7 @@ fn opcua_transport_loss_sets_reconnecting_and_the_next_read_repeats_the_handshak
             next_at: failed_at + Duration::from_millis(5)
         }
     );
-    connection.observe_failure();
+    connection.lifecycle.observe_failure();
     assert_eq!(rig.factory.opens().len(), 1);
     let mut next = connection.read(next_read(&connection));
     assert!(
@@ -548,7 +548,7 @@ fn opcua_reconnect_state_watchers_wake_after_releasing_the_current_session_lock(
             self.wake_by_ref();
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            assert!(self.connection.session.try_lock().is_ok());
+            assert!(self.connection.lifecycle.session.try_lock().is_ok());
             self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -716,6 +716,7 @@ fn opcua_a_late_lifecycle_update_cannot_overwrite_a_terminal_state() {
     block_on_with(&rig.clock, connection.close()).unwrap();
     assert!(
         connection
+            .lifecycle
             .state
             .replace_if(
                 ConnectionState::Reconnecting {

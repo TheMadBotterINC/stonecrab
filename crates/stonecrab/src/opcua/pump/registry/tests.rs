@@ -8,7 +8,7 @@ use crate::{
     CancellationToken, Clock, Deadline, Driver, QueuePolicy, ResourceLimits, Subscription, TagId,
 };
 
-fn session() -> Arc<Session> {
+pub(in crate::opcua::pump) fn session() -> Arc<Session> {
     let clock = FakeClock::default();
     let factory = FakeTransportFactory::new(clock.clone());
     factory.push_script(Script::strict(vec![Step::react(
