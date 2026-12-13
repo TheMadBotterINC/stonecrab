@@ -58,7 +58,7 @@ async fn opcua_interop_browse_walks_the_test_namespace() {
             continue;
         }
         let name = node.options().get("browse-name").unwrap();
-        if name == "structure" {
+        if matches!(name.as_str(), "structure" | "writable/structure") {
             assert_eq!(
                 node.error().unwrap().kind(),
                 ErrorKind::Unsupported(Operation::Browse)
@@ -1762,4 +1762,83 @@ async fn opcua_interop_reads_the_custom_structure() {
         assert!(item.source_time().is_some() && item.server_time().is_some());
     }
     connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable open62541 peer via interop/open62541/interop.sh"]
+// covers: OPCUA-WRITE-STRUCT
+async fn opcua_interop_custom_structure_write_then_read_round_trips() {
+    use crate::{PlcStruct, WriteOutcome};
+
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let config = driver
+        .parse_config(&format!("{uri}&access=read-write"))
+        .unwrap();
+    let connection = driver.connect(config).await.unwrap();
+    let variable = |name: &str| {
+        Tag::new(
+            TagId::new(name).unwrap(),
+            Arc::new(OpcuaAddress::parse(&format!("ns=1;s={name}")).unwrap()),
+        )
+    };
+    let writable = variable("writable/structure");
+    let fixed = variable("structure");
+    let fields = [
+        ("Id".to_owned(), PlcValue::U32(73)),
+        ("Value".to_owned(), PlcValue::F64(-3.5)),
+        (
+            "Label".to_owned(),
+            PlcValue::String("updated 水".to_owned()),
+        ),
+    ];
+    // The first operation on this session is a Write. Supply the fields in
+    // reverse order to distinguish name-based encoding from positional encoding.
+    let changed = PlcValue::Struct(PlcStruct::new(fields.iter().rev().cloned().collect()).unwrap());
+    let write = WriteRequest::builder(connection.limits())
+        .item(writable.clone(), changed.clone())
+        .item(fixed.clone(), changed)
+        .build()
+        .unwrap();
+    let response = connection.write(write).await.unwrap();
+    let accepted = response.get(writable.id()).unwrap();
+    assert!(
+        matches!(accepted.outcome(), WriteOutcome::Confirmed),
+        "{response:?}"
+    );
+    assert_eq!(accepted.status().unwrap().code(), 0);
+    let read = request(&*connection, vec![writable.clone(), fixed.clone()]);
+    let updated = connection.read(read).await.unwrap();
+
+    // Restore the disposable node before checking the captured values.
+    let restore = WriteRequest::builder(connection.limits())
+        .item(writable.clone(), expected_reading())
+        .build()
+        .unwrap();
+    let restored = connection.write(restore).await.unwrap();
+    assert_eq!(restored.confirmed_count(), 1, "{restored:?}");
+    let after = connection
+        .read(request(&*connection, vec![writable.clone()]))
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    let denied = response.get(fixed.id()).unwrap();
+    assert!(
+        matches!(denied.outcome(), WriteOutcome::Rejected(error) if error.kind() == ErrorKind::AccessDenied)
+    );
+    assert!(
+        denied.status().is_none(),
+        "read-only access rejected locally"
+    );
+    let expected = PlcValue::Struct(PlcStruct::new(fields.into()).unwrap());
+    for (reply, tag, value) in [
+        (&updated, &writable, expected),
+        (&updated, &fixed, expected_reading()),
+        (&after, &writable, expected_reading()),
+    ] {
+        let item = reply.get(tag.id()).unwrap();
+        assert_eq!(item.status().unwrap().code(), 0);
+        assert_eq!(item.outcome().as_ref().unwrap(), &value);
+    }
 }

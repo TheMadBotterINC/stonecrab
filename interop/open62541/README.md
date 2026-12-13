@@ -70,7 +70,8 @@ namespace URI). Everything is below the object `ns=1;s=Interop`, with string nod
 | `large/Int32_4000`, `large/Int32_10000` | 16 KB and 40 KB arrays of 0..N-1, to cross chunk boundaries (the 40 KB one does not fit the small limits and is answered `BadResponseTooLarge`) |
 | `matrix/Int32_2x3`, `matrix/Double_2x2x2` | value rank 2 and 3 with their dimensions |
 | `counter` | UInt32, plus one every second |
-| `structure` | an ExtensionObject of the custom structure `Reading { UInt32 Id; Double Value; String Label }` (type `ns=1;i=5001`, binary encoding `ns=1;i=5002`), value 42, 0.25, "sample" |
+| `structure` | a read-only ExtensionObject of type `Reading` (type `ns=1;i=5001`, binary encoding `ns=1;i=5002`) with `Id` 42 (UInt32), `Value` 0.25 (Double) and `Label` "sample" (String) |
+| `writable/structure` | a separate read-write `Reading` initialized to the same values |
 | `events/Source` | an event source (BaseEventType, severity 500, message `tick N`, every 2000 ms; `OPCUA_EVENT_PERIOD_MS`); also an event source of the Server object |
 | `events/Fire` | a method with no arguments that fires one more event |
 
@@ -170,17 +171,18 @@ Aes128Sha256RsaOaep and Basic256Sha256.
 ## Checks
 
 `check.sh` runs inside the image (`docker run --rm stonecrab-interop-open62541:local check`)
-with open62541's own client (`client_check.c`): it starts servers from the container's fresh
-PKI and checks, one line each,
+with open62541's own client (`client_check.c`). It starts servers from the
+container's fresh PKI and reports one line per check.
 
 - reads of `counter` with None, and with Basic256Sha256 (Sign and SignAndEncrypt),
-  Aes128Sha256RsaOaep and Aes256Sha256RsaPss, and with the user name and X.509 tokens;
-- refusals: an untrusted client certificate, an X.509 token not in the user list, a client that
+  Aes128Sha256RsaOaep and Aes256Sha256RsaPss, and with the user name and X.509 tokens
+- refusals for an untrusted client certificate, an X.509 token outside the user list, a client that
   trusts another certificate than the server's, and, on a server started with an empty
-  trust list, the client certificate that is otherwise trusted (`BadSecurityChecksFailed`);
-- the test namespace: sample values, dimensions, the structure's encoding, a write and a
-  refused write, events arriving, 16 KB and 40 KB reads with and without the small limits;
-- the three answers above; and `GetEndpoints` and `FindServers` with another advertised host.
+  trust list, the client certificate that is otherwise trusted (`BadSecurityChecksFailed`)
+- sample values, dimensions, the structure's encoding, accepted and refused writes
+  of Int32 and Reading, event delivery and 16 KB and 40 KB reads with and without
+  the small limits
+- the three answers above and `GetEndpoints` and `FindServers` with another advertised host
 
 ## Build and run
 
@@ -351,7 +353,7 @@ sequence wrap and forced delayed old-token overlap remain independently UNVERIFI
 
 ### Typed browse and data change checks
 
-The gate selects exactly 26 tests. The S113 public browse case walks the Interop
+The gate selects exactly 27 tests. The S113 public browse case walks the Interop
 namespace, verifies typed addresses, access and array dimensions, then reads every
 variable through the discovered address. Unsupported wire types return per-item
 errors. A separate Objects walk checks truncation under a one-node budget.
@@ -400,3 +402,19 @@ usable address for `Connection::read`. The peer's `Reading` has three required
 scalar fields. Scripted tests check the number of metadata requests, the
 legacy dictionary fallback and missing definitions. Decoder and dictionary
 unit tests exercise optional masks and one-dimensional array members.
+
+### S120 custom structure writes
+
+`opcua_interop_custom_structure_write_then_read_round_trips` starts a fresh
+anonymous None session with `access=read-write`. Its first public operation
+is a write to both `Reading` nodes. The request supplies fields in reverse
+order to check that the driver encodes them by name. The test expects a Good
+confirmation for `writable/structure` and a local `AccessDenied` rejection
+for `structure`. It reads both back, checks that only the writable node
+changed to `Id` 73, `Value` -3.5 and `Label` `updated 水` in declaration order,
+then restores and verifies the initial value.
+
+The in-image C client checks access independently. Its `--write-back` option
+reads the encoded ExtensionObject and sends it back unchanged. The script
+requires Good on `writable/structure`, BadUserAccessDenied on `structure`
+and the original binary encoding ID on both subsequent reads.
