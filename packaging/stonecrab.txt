@@ -196,6 +196,12 @@ src/opcua/service.rs
 src/opcua/service_tests.rs
 src/opcua/session/tests.rs
 src/opcua/session.rs
+src/opcua/structure/decode/tests.rs
+src/opcua/structure/decode.rs
+src/opcua/structure/dictionary/tests.rs
+src/opcua/structure/dictionary.rs
+src/opcua/structure/tests.rs
+src/opcua/structure.rs
 src/opcua/subscription/tests.rs
 src/opcua/subscription.rs
 src/opcua/value/tests.rs

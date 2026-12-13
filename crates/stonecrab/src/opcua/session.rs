@@ -29,6 +29,7 @@ pub(super) struct Session {
     pub(super) revised_timeout: Duration,
     pub(super) selected_endpoint: String,
     pub(super) attributes: Mutex<Vec<(NodeId, crate::opcua::attributes::Attributes)>>,
+    pub(super) structures: super::structure::Cache,
     pub(super) continuations: crate::opcua::browse::Continuations,
 }
 
@@ -190,6 +191,7 @@ impl Session {
             revised_timeout,
             selected_endpoint,
             attributes: Mutex::new(Vec::new()),
+            structures: super::structure::Cache::default(),
             continuations: crate::opcua::browse::Continuations::default(),
         })
     }

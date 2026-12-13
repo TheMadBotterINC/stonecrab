@@ -59,6 +59,7 @@ mod service;
 #[cfg(test)]
 mod service_tests;
 mod session;
+mod structure;
 mod subscription;
 mod wire;
 mod write;

@@ -473,7 +473,7 @@ impl OpcuaConnection {
             .map_or(first_deadline, |requested| first_deadline.min(requested));
         let session = self.ready(first_deadline, &cancel).await?;
         let mut attempt = 0_u32;
-        let reply = loop {
+        let (reply, deadline) = loop {
             attempt = attempt.saturating_add(1);
             let deadline = if attempt == 1 {
                 first_deadline
@@ -492,18 +492,26 @@ impl OpcuaConnection {
                         && !request
                             .deadline()
                             .is_some_and(|deadline| deadline.is_elapsed(self.clock.now())) => {}
-                result => break result,
+                result => break (result, deadline),
             }
         };
-        reply
-            .and_then(|reply| {
-                crate::opcua::read::response(request, reply, started, self.clock.now())
-            })
-            .map_err(|error| {
-                let mut diagnostics = error.diagnostics().clone();
-                diagnostics.retries = attempt.saturating_sub(1);
-                error.with_diagnostics(diagnostics)
-            })
+        let result = match reply {
+            Ok(reply) => {
+                let resolver = crate::opcua::structure::Resolver {
+                    session: &session,
+                    deadline,
+                    cancel: &cancel,
+                };
+                crate::opcua::read::response(resolver, request, reply, started, self.clock.now())
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        result.map_err(|error| {
+            let mut diagnostics = error.diagnostics().clone();
+            diagnostics.retries = attempt.saturating_sub(1);
+            error.with_diagnostics(diagnostics)
+        })
     }
 
     async fn read_once(
