@@ -19,6 +19,12 @@ drop leaves the reason unset. No background work, automatic replay or resubscrip
 Native tag options are separate from the tag vector so existing requests keep their
 order and shape. A polling driver must reject unsupported options explicitly.
 
+Setup consumes the receiver when adding an error. Once the caller borrows the
+receiver, it can only inspect the map. This keeps the published unwind traits
+even though a driver can attach a type-erased error source. Only the private
+refusal map carries that assertion. A regression test catches a panic during
+inspection and then drains a previously queued event.
+
 ## Validation
 
 Exercise the native producer without a protocol or executor. Cover bounded setup,

@@ -1,9 +1,32 @@
 # Stonecrab status and engineering handoff
 
-Updated: 2026-11-05.
+Updated: 2026-12-13.
 Implementation baseline: the commit that last modified this file
 (`git log -1 --format=%h -- STATUS.md`). Every alpha slice updates this file in
 its own commit; the slice log below records what each one landed.
+
+## Public typed browse and hardware-free acquisition (2026-12-13)
+
+Stonecrab is a Rust industrial protocol client with a common connection API and
+a sensor pipeline for turning device readings into timestamped measurements.
+This checkout adds public typed OPC UA browse, an offline profile validator and
+a [six-device virtual factory](interop/factory/README.md). Run `mise run factory`
+with Docker Compose to exercise Modbus TCP, RTU over TCP and OPC UA. The factory
+tests check all 19 measurements through both sensor faults and a lost connection.
+Uncertain OPC UA values and status fields now retain their quality after scaling.
+
+S113 enables public browse with batched variable metadata and child-first filtering.
+S114 adds the core native queue, per-tag options, remote loss counters, setup
+refusals and a typed end. S115 proves change-of-state delivery on one dedicated
+Session against open62541 in a test build. Public OPC UA subscriptions remain
+unsupported. The next protocol work is shared-session Publish routing and renewal
+(S116), followed by server deletion and disconnect handling (S117).
+
+The final local checks passed 2,690 tests and 599 doctests. All seven components
+with 100% line coverage requirements met them. Transport reached 98.74% and
+testkit reached 97.55%. The 22 open62541 interop cases ran separately.
+See the [evidence and test boundaries](docs/evidence/opcua-s113-s115.md).
+No physical device or hosted CI run is claimed. No release or tag was created.
 
 ## OPC UA browse walk (S112, 2026-11-05)
 
