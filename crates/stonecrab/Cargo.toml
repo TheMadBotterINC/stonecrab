@@ -34,7 +34,7 @@ tls = ["transport", "dep:rustls", "dep:tokio-rustls"]
 # The OPC UA client (`stonecrab::opcua`, ADR-0034): public connect/read/write/browse/close. Off by
 # default and not part of `full`, as `tls` is (decision E17); needs the transport. The
 # native crypto foundation is optional with this feature (S101, ADR-0035/0039).
-opcua = ["transport", "dep:getrandom", "dep:tracing", "dep:aws-lc-rs", "dep:aws-lc-sys", "dep:rustls-webpki", "dep:rustls-pki-types"]
+opcua = ["transport", "dep:roxmltree", "dep:getrandom", "dep:tracing", "dep:aws-lc-rs", "dep:aws-lc-sys", "dep:rustls-webpki", "dep:rustls-pki-types"]
 # The serial transport on a blocking worker thread (`stonecrab::transport::SerialTransport`).
 # Needs the transport. `modbus` enables it for Modbus RTU (ADR-0024).
 serial = ["transport", "dep:serial2"]
@@ -446,6 +446,8 @@ required-features = ["modbus", "testkit"]
 ignored = ["aws-lc-sys", "rustls-webpki"]
 
 [dependencies]
+# Bounded legacy OPC UA BinarySchema dictionaries.
+roxmltree = { workspace = true, optional = true }
 aws-lc-rs = { workspace = true, optional = true }
 aws-lc-sys = { workspace = true, optional = true }
 rustls-webpki = { workspace = true, optional = true }
@@ -471,6 +473,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 # The `unix` feature adds `SerialPort::pair`, the pseudo-terminal pair of the serial tests.
 serial2 = { workspace = true, features = ["unix"] }
+# The XML suite adapters also run without the opcua feature.
 roxmltree.workspace = true
 # The TLS tests generate their certificate authorities at run time with ring's Ed25519 keys.
 ring.workspace = true

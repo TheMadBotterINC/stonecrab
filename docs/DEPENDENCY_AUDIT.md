@@ -371,7 +371,19 @@ and declared version ranges are unchanged. Both dependency checks passed.
 - Review date: 2026-10-27. `cargo-deny` passes advisory, license, ban and source checks;
   this records the trust boundary, not a memory-safety certification.
 
-## roxmltree 0.21.2 (stonecrab, dev-dependency)
+## roxmltree 0.21.2 (OPC UA and test adapters)
+
+S119 (2026-12-13) also enables this parser through the opt-in `opcua` feature
+to read legacy BinarySchema dictionaries. Rust's standard library has no
+namespace-aware XML parser. Reusing the existing reader avoids a second XML
+implementation. The driver treats dictionary bytes as untrusted input, caps
+the input size and XML node count, disables DTDs and never fetches imports.
+The parser retains the same features, license and unsafe-code policy as in
+the original review. The only transitive dependency is `memchr` (2.8.3 in
+the main lockfile, 2.8.4 in the isolated fuzz workspace). The core, default
+and `full` builds omit this dependency in their runtime graphs.
+
+### Original test adapter review (S04b)
 - Purpose: parse the retained PLC4X driver-suite XML files in the test-only adapter
   `crates/stonecrab/tests/modbus_driver_suite_adapter.rs` (slice S04b, ADR-0009 addendum).
   The files are repository fixtures, not network input. The crate is a dev-dependency of
