@@ -447,3 +447,55 @@ fn cancellation_or_close_interrupts_write_metadata_before_transmission() {
         peer.assert_done();
     }
 }
+
+#[test]
+fn structure_envelope_budget_is_atomic_and_exact_for_the_complete_variant() {
+    let cache = Cache::default();
+    let encoding = id(5002);
+    let variable = id(1);
+    let service = layout(
+        encoding.clone(),
+        StructureType::StructureTypeStructure,
+        NodeId::numeric(0, 7),
+    );
+    let definition = Definition::modern(&encoding, service).unwrap().unwrap();
+    let layout = Arc::new(Layout::new(
+        encoding.clone(),
+        definition,
+        Some(variable.clone()),
+    ));
+    let PlcValue::Struct(value) = expected(73) else {
+        panic!("expected a structure");
+    };
+    // One Variant byte, four NodeId bytes, binary flag, length and Counter.
+    for limit in [9, 13] {
+        let mut budget = Budget::new(limit);
+        let error = cache
+            .encode(Arc::clone(&layout), &value, &mut budget)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit);
+        assert_eq!(budget.remaining_bytes(), limit);
+        budget.charge_nodes(PlcStruct::MAX_NODES).unwrap();
+        assert!(cache.get(&encoding).is_none());
+        assert!(cache.writable(&variable).is_none());
+    }
+    let mut budget = Budget::new(14);
+    let variant = cache.encode(layout, &value, &mut budget).unwrap();
+    assert_eq!(variant.length_in_bytes(Depth::new()).unwrap(), 14);
+    assert_eq!(budget.remaining_bytes(), 0);
+    assert!(cache.writable(&variable).is_some());
+    assert!(cache.get(&encoding).is_some());
+}
+
+#[test]
+fn failed_write_metadata_does_not_leave_a_connected_session() {
+    let peer = Peer::writer(vec![writable(), Reply::BadSequence]);
+    let error = peer.write(expected(3)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MalformedData);
+    assert_eq!(error.diagnostics().operation, Some(Operation::Write));
+    assert_eq!(
+        peer.connection.state(),
+        crate::ConnectionState::Failed(ErrorKind::MalformedData)
+    );
+    peer.assert_done();
+}
