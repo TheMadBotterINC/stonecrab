@@ -8,6 +8,25 @@ its own commit; the slice log below records what each one landed.
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
 
+## Custom OPC UA structure writes (S120, 2026-12-13)
+
+Callers can [write a scalar structure](crates/stonecrab/docs/components/opcua.md#custom-structure-writes)
+as the first operation on a Session. The driver resolves the target's
+layout and sends named fields in declaration order. An invalid field
+rejects only its item. A lost reply leaves a transmitted write `Unknown`
+without replay. [ADR-0057](docs/adr/0057-opcua-structure-writes.md) covers
+the supported field types, metadata cache and size limits.
+
+The [local checks](docs/evidence/opcua-s120.md) passed 2,833 tests,
+603 doctests and 27 separate open62541 cases. All 13,982 handwritten
+OPC UA lines and all 76 measured branch outcomes on changed lines were
+covered. The independent structure test used an anonymous session with
+SecurityPolicy None. Protected structure writes, hardware and hosted CI
+remain unverified.
+
+Next is S121, testing transport failures and recovery on a real clock
+with Toxiproxy in front of open62541.
+
 ## Custom OPC UA structure reads (S119, 2026-12-13)
 
 The opt-in driver reads a local scalar binary ExtensionObject as an ordered
@@ -23,8 +42,6 @@ The [local checks](docs/evidence/opcua-s119.md) passed 2,807 tests and
 supplied modern metadata and three required scalar fields. Legacy lookup,
 arrays and optional fields were verified locally with scripted or unit
 tests. Hardware and hosted CI remain unverified.
-
-Next is S120, writing custom structures using a resolved layout.
 
 ## Native cyclic and event subscriptions (S118, 2026-12-13)
 

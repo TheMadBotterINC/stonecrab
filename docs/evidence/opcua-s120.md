@@ -104,5 +104,9 @@ result was 3,864 of 4,026 (95.98%).
   budget. Both changed Rust files in the fuzz path passed rustfmt.
   The separate fuzz workspace has pre-existing formatting differences
   in 11 untouched targets.
+- The [fuzz smoke run](fuzz/2026-12-13-s120.md) ran all 19 targets for
+  60 seconds each. All exited successfully after 9,118,235 executions
+  in total, including 516,223 for custom structures. No target left
+  a crash artifact.
 
 All checks were local. Hosted CI remains unverified.
