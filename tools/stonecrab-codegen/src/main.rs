@@ -555,17 +555,14 @@ mod tests {
         ] {
             assert!(manifest.contains(expected), "{expected}\n{manifest}");
         }
-        // Without the table the manifest says nothing about externals or the budget.
+        // Omitted options must stay out of the manifest.
         let path = options_file("plain", "");
         let plain = load_options(&path).expect("loads");
         std::fs::remove_file(&path).expect("clean up");
         let manifest = output::manifest(&baseline, &plain.options, &path);
-        assert!(
-            !manifest.contains("external")
-                && !manifest.contains("depth")
-                && !manifest.contains("array_limits"),
-            "{manifest}"
-        );
+        for key in ["external", "depth", "array_limits"] {
+            assert!(!manifest.contains(key), "unexpected {key} in {manifest}");
+        }
     }
 
     #[test]

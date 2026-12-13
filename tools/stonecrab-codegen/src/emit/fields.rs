@@ -1468,26 +1468,8 @@ impl Ctx<'_> {
             } => {
                 let args = self.args(def, *elem_line, type_name, args, scope, used_params)?;
                 imports.siblings.insert(type_name.clone());
-                format!(
-                    "{}::parse(reader{}{args})?",
-                    upper_camel(type_name),
-                    self.depth_arg()
-                )
-            }
-        };
-        match elem.width() {
-            Some(width) if !matches!(elem, Elem::Complex { .. }) => {
-                check(&mut reads, width);
-                line(
-                    &mut reads,
-                    "let mut array_items = Vec::with_capacity(array_count);",
-                );
-            }
-            _ => {
                 check(&mut reads, 1);
-                if let Elem::Complex { type_name, .. } = elem
-                    && let Some(limit) = self.options.array_limits.get(type_name)
-                {
+                if let Some(limit) = self.options.array_limits.get(type_name) {
                     line(
                         &mut reads,
                         &format!(
@@ -1496,7 +1478,19 @@ impl Ctx<'_> {
                     );
                 }
                 line(&mut reads, "let mut array_items = Vec::new();");
+                format!(
+                    "{}::parse(reader{}{args})?",
+                    upper_camel(type_name),
+                    self.depth_arg()
+                )
             }
+        };
+        if let Some(width) = elem.width() {
+            check(&mut reads, width);
+            line(
+                &mut reads,
+                "let mut array_items = Vec::with_capacity(array_count);",
+            );
         }
         line(
             &mut reads,

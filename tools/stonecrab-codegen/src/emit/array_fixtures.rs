@@ -157,10 +157,8 @@ fn main() {
         options.array_limits.clear();
         options.array_limits.insert(name.to_owned(), 1);
         let error = run(ARRAYS, &options).expect_err("a stale limit must fail generation");
-        assert!(
-            error.contains(name) && error.contains("array limit"),
-            "{error}"
-        );
+        assert!(error.contains(name), "missing element {name} in {error}");
+        assert!(error.contains("array limit"), "unexpected error: {error}");
     }
 }
 
