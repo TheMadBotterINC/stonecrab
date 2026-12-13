@@ -124,25 +124,47 @@ fn lock(session: &Session) -> MutexGuard<'_, Vec<(NodeId, Attributes)>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Structure writes need the complete DataType NodeId, including its namespace.
+/// Keep the ordinary type selection and browse cache restricted to built-ins.
+pub(super) fn structure(values: Vec<DataValue>) -> Result<(NodeId, Attributes)> {
+    let (declared, attributes) = parts(values)?;
+    match declared {
+        Some(id) if id.namespace != 0 => Ok((id, attributes)),
+        _ => Err(PlcError::new(
+            ErrorKind::Unsupported(Operation::Write),
+            "OPC UA structure write requires a custom DataType",
+        )),
+    }
+}
+
+pub(super) fn decode(values: Vec<DataValue>, operation: Operation) -> Result<Attributes> {
+    let (declared, mut attributes) = parts(values)?;
+    attributes.data_type = match declared {
+        None => None,
+        Some(NodeId {
+            namespace: 0,
+            identifier: Identifier::Numeric(id),
+        }) => Some(id),
+        Some(_) => {
+            return Err(PlcError::new(
+                ErrorKind::Unsupported(operation),
+                "OPC UA custom DataType has no built-in mapping",
+            ));
+        }
+    };
+    Ok(attributes)
+}
+
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "each metadata attribute accepts only its specified wire type; other Variant kinds are malformed"
 )]
-pub(super) fn decode(values: Vec<DataValue>, operation: Operation) -> Result<Attributes> {
+fn parts(values: Vec<DataValue>) -> Result<(Option<NodeId>, Attributes)> {
     let [data_type, rank, dimensions, access]: [DataValue; WIDTH] =
         values.try_into().map_err(|_value| malformed())?;
     let data_type = match value(data_type)? {
         VariantValue::Null => None,
-        VariantValue::Scalar(Scalar::NodeId(NodeId {
-            namespace: 0,
-            identifier: Identifier::Numeric(id),
-        })) => Some(id),
-        VariantValue::Scalar(Scalar::NodeId(_)) => {
-            return Err(PlcError::new(
-                ErrorKind::Unsupported(operation),
-                "OPC UA custom datatype resolution is not implemented",
-            ));
-        }
+        VariantValue::Scalar(Scalar::NodeId(id)) => Some(id),
         _ => return Err(malformed()),
     };
     let rank = match value(rank)? {
@@ -168,12 +190,15 @@ pub(super) fn decode(values: Vec<DataValue>, operation: Operation) -> Result<Att
         VariantValue::Scalar(Scalar::Byte(access)) => Some(access),
         _ => return Err(malformed()),
     };
-    Ok(Attributes {
+    Ok((
         data_type,
-        rank,
-        dimensions,
-        access,
-    })
+        Attributes {
+            data_type: None,
+            rank,
+            dimensions,
+            access,
+        },
+    ))
 }
 
 fn value(data: DataValue) -> Result<VariantValue> {
