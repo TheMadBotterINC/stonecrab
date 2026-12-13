@@ -53,21 +53,22 @@ impl Rig {
             cancel: CancellationToken::new(),
         }
     }
-    fn request(&self) -> OpFuture<'_, Service> {
+    fn exchange(
+        &self,
+        encoding_id: u32,
+        build: fn(RequestHeader) -> Service,
+    ) -> OpFuture<'_, Service> {
         self.lane
-            .exchange(&self.token, 631, read, None, &self.cancel)
+            .exchange(&self.token, encoding_id, build, None, &self.cancel)
+    }
+    fn request(&self) -> OpFuture<'_, Service> {
+        self.exchange(631, read)
     }
     fn publish(&self) -> OpFuture<'_, Service> {
-        self.lane.exchange(
-            &self.token,
-            826,
-            |request_header| Service::PublishRequest {
-                request_header,
-                subscription_acknowledgements: None,
-            },
-            None,
-            &self.cancel,
-        )
+        self.exchange(826, |request_header| Service::PublishRequest {
+            request_header,
+            subscription_acknowledgements: None,
+        })
     }
     fn reply(value: i32) -> Script {
         Script::strict(vec![Step::respond(move |_| {
@@ -783,17 +784,26 @@ fn opcua_clock_and_encoding_failures_release_the_request_without_io() {
     assert!(rig.lane.lock().failure.is_none());
     assert_eq!(rig.probe.sent(), Vec::<Bytes>::new());
 
-    let rig = Rig::new(Script::default(), 1);
+    let rig = Rig::new(Script::default(), 2);
     // SystemTime on Windows cannot represent an instant outside OPC UA's tick range.
     if let Some(far) =
         std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(1_000_000_000_000))
     {
         rig.clock.set_wall_now(far);
-        assert_eq!(
-            ready(&mut rig.request()).unwrap_err().kind(),
-            ErrorKind::InvalidConfig
-        );
-        assert!(rig.lane.lock().pending.is_empty());
+        for mut exchange in [rig.request(), rig.publish()] {
+            assert_eq!(
+                ready(&mut exchange).unwrap_err().kind(),
+                ErrorKind::InvalidConfig
+            );
+            assert!(rig.lane.lock().pending.is_empty());
+        }
+        assert_eq!(rig.probe.sent().len(), 0);
+        assert!(!rig.lane.is_failed());
+        // Both slots must be free again for Publish to enter the lane.
+        rig.clock.set_wall_now(std::time::UNIX_EPOCH);
+        let mut publish = rig.publish();
+        assert!(poll(&mut publish).is_pending());
+        assert_eq!(rig.probe.sent().len(), 1);
     }
 }
 
