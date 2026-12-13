@@ -318,15 +318,51 @@ impl Lane {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn has_capacity(&self, state: &State, keep_free: usize) -> bool {
+        state.pending.len() < self.max_pending.saturating_sub(keep_free)
+    }
+
     fn check_capacity(&self, state: &State, keep_free: usize) -> Result<()> {
         failure(state)?;
-        if state.pending.len() >= self.max_pending.saturating_sub(keep_free) {
+        if !self.has_capacity(state, keep_free) {
             return Err(error(
                 ErrorKind::Backpressure,
                 "pending request limit reached",
             ));
         }
         Ok(())
+    }
+
+    /// Wait for room without taking a slot. A competing request can still win
+    /// admission, so the subsequent exchange must handle backpressure.
+    pub(super) async fn wait_capacity(
+        &self,
+        keep_free: usize,
+        deadline: Deadline,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let mut waiter = Waiter {
+            lane: self,
+            slot: None,
+        };
+        let available = poll_fn(|cx| {
+            if keep_free >= self.max_pending {
+                return Poll::Ready(Err(error(
+                    ErrorKind::ResourceLimit,
+                    "reserved slots exhaust pending request limit",
+                )));
+            }
+            let mut state = self.lock();
+            failure(&state)?;
+            if self.has_capacity(&state, keep_free) {
+                return Poll::Ready(Ok(()));
+            }
+            let displaced = state.waiters.register(&mut waiter.slot, cx.waker());
+            drop(state);
+            drop(displaced);
+            Poll::Pending
+        });
+        self.until(deadline, cancel, available).await
     }
 
     fn reserve(

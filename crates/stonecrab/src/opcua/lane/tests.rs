@@ -957,6 +957,87 @@ impl Drop for Reenter {
 }
 
 #[test]
+fn opcua_capacity_waiters_wake_outside_the_lock_and_recheck_their_own_limits() {
+    let rig = Rig::new(Script::default(), 2);
+    let lane = Arc::new(rig.lane);
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let waker = Waker::from(Arc::new(Reenter {
+        lane: Arc::downgrade(&lane),
+        wakes: Arc::clone(&wakes),
+    }));
+    let mut cx = Context::from_waker(&waker);
+    let first = lane.reserve(None, 0).unwrap();
+    let second = lane.reserve(None, 0).unwrap();
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    let mut publish = pin!(lane.wait_capacity(1, deadline, &rig.cancel));
+    let mut delete = pin!(lane.wait_capacity(0, deadline, &rig.cancel));
+    assert!(publish.as_mut().poll(&mut cx).is_pending());
+    assert!(delete.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(lane.lock().waiters.len(), 2);
+    drop(first);
+    assert!(wakes.load(Ordering::SeqCst) > 0);
+    assert!(publish.as_mut().poll(&mut cx).is_pending());
+    assert!(matches!(delete.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+    assert_eq!(lane.lock().waiters.len(), 1);
+    drop(second);
+    assert!(matches!(
+        publish.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(lane.lock().waiters.len(), 0);
+    assert_eq!(lane.lock().request_id, 2);
+    assert!(lane.lock().pending.is_empty());
+    assert_eq!(rig.clock.sleeper_count(), 0);
+    assert_eq!(rig.probe.sent().len(), 0);
+}
+
+#[test]
+fn opcua_capacity_waits_release_registrations_on_drop_cancellation_timeout_and_lane_failure() {
+    let rig = Rig::new(Script::default(), 1);
+    let _slot = rig.lane.reserve(None, 0).unwrap();
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    let impossible = rig.lane.wait_capacity(1, deadline, &rig.cancel);
+    assert_eq!(
+        block_on_with(&rig.clock, impossible).unwrap_err().kind(),
+        ErrorKind::ResourceLimit
+    );
+
+    let mut abandoned: OpFuture<'_, ()> =
+        Box::pin(rig.lane.wait_capacity(0, deadline, &rig.cancel));
+    assert!(poll(&mut abandoned).is_pending());
+    assert_eq!(rig.lane.lock().waiters.len(), 1);
+    drop(abandoned);
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    let cancel = CancellationToken::new();
+    let mut cancelled: OpFuture<'_, ()> = Box::pin(rig.lane.wait_capacity(0, deadline, &cancel));
+    assert!(poll(&mut cancelled).is_pending());
+    cancel.cancel();
+    assert_eq!(
+        ready(&mut cancelled).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    let blocked = rig.lane.wait_capacity(0, deadline, &rig.cancel);
+    assert_eq!(
+        block_on_with(&rig.clock, blocked).unwrap_err().kind(),
+        ErrorKind::Timeout
+    );
+    assert_eq!(rig.clock.now(), deadline.instant());
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    let mut failed: OpFuture<'_, ()> = Box::pin(rig.lane.wait_capacity(0, deadline, &rig.cancel));
+    assert!(poll(&mut failed).is_pending());
+    rig.lane.fail(error(ErrorKind::Disconnected, "lane failed"));
+    assert_eq!(
+        ready(&mut failed).unwrap_err().kind(),
+        ErrorKind::Disconnected
+    );
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    assert_eq!(rig.clock.sleeper_count(), 0);
+    assert_eq!(rig.probe.sent().len(), 0);
+}
+
+#[test]
 fn opcua_send_and_reply_handoffs_wake_waiters_outside_the_lane_lock() {
     let mut seen = 0;
     let rig = Rig::new(
