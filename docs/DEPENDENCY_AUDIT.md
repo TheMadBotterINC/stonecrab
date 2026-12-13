@@ -261,7 +261,13 @@ Initial review: 2026-10-27. Versions are resolved in `Cargo.lock`.
   through `tracing-subscriber`.
 - Review date: 2026-10-27.
 
-## serde 1.0.229 (stonecrab, feature `sensors`)
+On 2026-12-13 the generator check rejected the yanked `serde_core` 1.0.229.
+The workspace, generator and fuzz locks now resolve the Serde family to 1.0.230.
+The root dependency check also rejected `serde_json` 1.0.154. Updating it to
+1.0.157 cleared the three advisory findings. The package set, feature selections
+and declared version ranges are unchanged. Both dependency checks passed.
+
+## serde 1.0.230 (stonecrab, feature `sensors`)
 - Purpose: the `Deserialize` derive for the sensor profile schema types (ADR-0016). Profiles
   are read, never written, so `Serialize` is not derived and no format crate other than
   `toml` is involved.
@@ -269,13 +275,13 @@ Initial review: 2026-10-27. Versions are resolved in `Cargo.lock`.
 - Features: `[workspace.dependencies]` has `serde = { version = "1.0", default-features =
   false, features = ["std"] }`; `stonecrab` enables `derive`. The `rc` and `alloc`
   features stay off.
-- Transitive crates, all MIT OR Apache-2.0: `serde_core` 1.0.229 (the trait definitions that
-  `serde` re-exports; `toml` depends on it directly) and `serde_derive` 1.0.229, a procedural
+- Transitive crates, all MIT OR Apache-2.0: `serde_core` 1.0.230 (the trait definitions that
+  `serde` re-exports; `toml` depends on it directly) and `serde_derive` 1.0.230, a procedural
   macro that runs at build time with `syn` 3.0.9, `quote` 1.0.47, `proc-macro2` 1.0.107 and
   `unicode-ident` 1.0.27. The last four were already in the tree through `thiserror-impl`, so
   they add no new code; treat the macro chain as trusted build tooling, as for `thiserror`.
 - Unsafe: first-party code stays `forbid(unsafe_code)`. `serde` and `serde_core` mention the
-  keyword twice each in their sources (on 2026-10-27); `serde_derive` not at all. Both
+  keyword twice each in their sources (on 2026-12-13); `serde_derive` not at all. Both
   `serde` and `serde_core` have a `build.rs` that probes the compiler version and links
   nothing.
 - Alternatives: a hand-written reader for the schema (rejected: it would re-implement
@@ -330,7 +336,7 @@ Initial review: 2026-10-27. Versions are resolved in `Cargo.lock`.
 - Review date: 2026-10-27, revisited 2026-10-29 for `toml` 1.1. `cargo-deny` passes advisory, license, ban and source checks;
   this records the trust boundary, not a memory-safety certification.
 
-## serde_json 1.0.154 (stonecrab, feature `testkit`)
+## serde_json 1.0.157 (stonecrab, feature `testkit`)
 - Purpose: parse the `<name>.expected.json` files of the golden-vector loader into
   `serde_json::Value` (CODING_STANDARDS 13.6, ADR-0009). The files are authored by hand
   from the protocol specification or a capture, and the loader only parses them. The
@@ -345,7 +351,7 @@ Initial review: 2026-10-27. Versions are resolved in `Cargo.lock`.
   nothing serializes through `serde_json`.
 - Transitive crates in this configuration: `itoa` 1.0.18 (MIT OR Apache-2.0), `memchr`
   2.8.3 (Unlicense OR MIT), `zmij` 1.0.23 (MIT; the float formatter that replaced `ryu`)
-  and `serde_core` 1.0.229 (already audited under `serde`).
+  and `serde_core` 1.0.230 (already audited under `serde`).
 - Unsafe: `serde_json` is not `forbid(unsafe_code)`; its sources mention the keyword 16
   times (UTF-8 and slice shortcuts in the reader and number formatting), `itoa` 13, `zmij`
   70 (SIMD and `transmute` helpers) and `memchr` 340 (vectorized search). `serde_json` and
