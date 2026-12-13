@@ -85,8 +85,16 @@ For a custom OPC UA value, call `Connection::read` with the variable's address.
 The driver decodes scalar binary structures into `PlcValue::Struct` in field
 order. Use `PlcStruct::get` to look up a field by name. With no matching
 definition, `typeId` holds the encoding node's canonical text and `body` holds
-the original bytes or `Null`. Structure arrays, custom structure writes and
-custom structure subscription values remain unsupported.
+the original bytes or `Null`.
+
+To write a custom structure, enable `access=read-write`. Add
+`item(tag, PlcValue::Struct(fields))` to the `WriteRequest` builder.
+Use a scalar variable's `Value` address without a type suffix or index range.
+Supply all required fields by name. The driver resolves the layout from
+metadata and encodes the fields in declaration order. It rejects unresolved
+layouts, unknown fields and missing required fields per item. The opaque
+`typeId` and `body` pair cannot bypass these checks. Arrays of structures
+and custom structure subscription values remain unsupported.
 
 For OPC UA subscriptions, call `Connection::subscribe` with `SubscriptionKind::ChangeOfState`
 for data changes, `Cyclic(period)` to repeat the latest samples, or `Event`

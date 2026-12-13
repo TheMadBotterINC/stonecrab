@@ -45,7 +45,10 @@ const TRANSPORTS: &str = "the only transport code of opcua is tcp";
 /// resolve `DataTypeDefinition` or a legacy binary dictionary on the same session.
 /// A [structure](crate::PlcValue::Struct) contains the ordered fields or, when
 /// no definition matches, the encoding ID in `typeId` and the raw bytes or `Null`
-/// in `body`. Custom structure decoding applies only to reads.
+/// in `body`. [Writes](crate::Connection::write) of scalar structures require
+/// a resolved definition and a whole `Value` address without a type suffix.
+/// The driver checks the named fields against metadata without reading the
+/// current value. An opaque body cannot bypass field validation.
 ///
 /// Native subscriptions deliver [changes](crate::SubscriptionKind::ChangeOfState),
 /// [cyclic reports](crate::SubscriptionKind::Cyclic) of the latest samples or

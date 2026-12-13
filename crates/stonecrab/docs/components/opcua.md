@@ -660,8 +660,8 @@ shape with `PlcValue::Null` and skips the lookup. Malformed bodies with a
 known layout fail that item. Nested structures, enumerations and unsupported
 field ranks return `Unsupported(Operation::Read)` naming the field.
 The decoder excludes unions, subtyped fields, arrays of structures and
-XML-encoded `ExtensionObject` bodies. This decoding applies only to reads.
-Custom structure writes and subscription values remain unsupported.
+XML-encoded `ExtensionObject` bodies. Subscription values do not use this
+resolver. The ordered fields in an event come from its event filter.
 
 ## Endpoint selection and discovery primitives (S96)
 
@@ -719,8 +719,9 @@ open62541, including correct/wrong-password username sessions; no hardware claim
 Enable `access=read-write` in the connection URI, or use a config built with
 `AccessPolicy::ReadWrite`. Read-only is the default and refuses writes before any I/O.
 Build a normal `WriteRequest` and inspect confirmed/rejected/unknown results individually.
-A suffix fixes the element type; otherwise the driver resolves `DataType`, `ValueRank`,
-`ArrayDimensions` and `AccessLevel` and caches successful metadata in that session. Cold
+For built-in values a suffix fixes the element type. Otherwise the driver
+resolves `DataType`, `ValueRank`, `ArrayDimensions` and `AccessLevel` and
+caches successful metadata in that session. Cold
 nodes need a four-attribute Read, split if the item budget is smaller; cache hits need
 no metadata I/O. Capacity is the connection item limit with FIFO replacement. A new
 session has an empty cache; no cached identity/schema crosses reconnect.
@@ -731,8 +732,7 @@ Lists flatten row-major, matrices carry dimensions, and rank/shape/bounds are ch
 Integers never truncate; floating narrowing must be exact. TIME is exact Int32 milliseconds
 and `DateTime` is checked 1601 ticks aligned to 100 ns. `ByteString` uses Bytes. Character/
 Unicode string forms use OPC String; unavailable WORD/DWORD/LWORD/WSTRING suffixes are
-not added. Other IEC calendar/time suffix writes and custom structures return typed
-errors; custom schema writes remain S120.
+not added. Other IEC calendar/time suffix writes return typed errors.
 
 Eligible items are sent in one `WriteRequest` after local preparation; local failures remain
 per-item rejections. `DataValue` contains only value, without invented status/timestamps.
@@ -748,6 +748,41 @@ Unknown, preserving a device status when present. Bad statuses remain typed reje
 Core's existing `TimeoutAfterTransmit` reason is the fallback for an unusable confirmation;
 no new public reason variant is added. Only a verified `WriteResponse`'s wrong result count
 remains the explicit `MalformedData` error described above, with no automatic replay.
+
+## Custom structure writes
+
+On a connection with `access=read-write`, supply one `PlcValue::Struct` for
+the entire `Value` of a writable scalar variable. Use its node address without
+an index range or built-in type suffix. The request builder rejects a value
+that conflicts with the tag's type hint before any I/O.
+
+For example, the test server's `ns=1;s=writable/structure` takes `Id` as a
+`PlcValue::U32`, `Value` as a `PlcValue::F64` and `Label` as a
+`PlcValue::String`. Build the fields with `PlcStruct::new`, then add
+`item(tag, PlcValue::Struct(fields))` to a `WriteRequest` builder. The
+driver matches names exactly. You can supply `Label` first and the wire
+order will still be `Id`, `Value`, `Label`.
+
+The driver resolves the variable's data type and binary encoding from
+metadata. It uses `DataTypeDefinition` or follows the type's `Default Binary`
+encoding to a legacy dictionary. It never reads the variable's current value
+to infer the layout or fill missing fields. Each field can be a scalar or
+one-dimensional array of a built-in type from Boolean through String
+(IDs 1–12). Supply arrays as `PlcValue::List`. Omit an optional field to
+clear its presence bit. Passing `PlcValue::Null` for an optional string or
+array sets the bit and encodes a present null value. The write replaces the
+complete structure.
+
+A missing required field or unknown name produces a `WriteOutcome::Rejected`
+for that tag, naming the field. Without a usable definition the driver
+rejects the item. It treats `typeId` and `body` from an unresolved read as
+ordinary field names, so they cannot bypass the schema check. Nested
+structures, unions, enumerations, multidimensional fields and arrays of
+structures remain unsupported.
+
+Eligible items share the ordinary staged write. Check every `WriteOutcome`.
+If a reply is lost after possible transmission, the outcome is `Unknown` and
+the driver never retries the write.
 
 ## Crypto foundation and native build requirements (S101)
 
