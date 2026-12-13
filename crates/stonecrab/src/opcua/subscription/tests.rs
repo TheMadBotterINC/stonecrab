@@ -57,6 +57,7 @@ fn revision(id: u32, millis: f64, status: u32) -> Service {
 }
 
 #[test]
+// covers: OPCUA-LIMIT-SUBSCRIPTION
 fn opcua_create_subscription_uses_the_documented_constants() {
     let request_header = header();
     assert_eq!(

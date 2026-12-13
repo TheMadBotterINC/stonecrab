@@ -477,6 +477,7 @@ fn local(id: u32) -> ExpandedNodeId {
 }
 
 #[test]
+// covers: OPCUA-WIRE-SERVICES-USED
 fn opcua_every_generated_service_has_positive_and_negative_vectors() {
     let mut all = vectors();
     all.extend(subscription_vectors());

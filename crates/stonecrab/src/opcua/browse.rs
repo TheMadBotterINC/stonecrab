@@ -19,6 +19,7 @@ use crate::opcua::generated::node_class::NodeClass;
 use crate::opcua::generated::reference_description::ReferenceDescription;
 use crate::opcua::generated::view_description::ViewDescription;
 use crate::opcua::options::OpcuaOptions;
+use crate::opcua::service::service_status;
 use crate::opcua::session::Session;
 use crate::opcua::{OpcuaAddress, read, value};
 use crate::{
@@ -467,16 +468,6 @@ pub(super) async fn walk(
         }
     }
     Ok((Ok(walk.nodes), walk.truncated))
-}
-
-fn service_status(error: &PlcError) -> Option<StatusCode> {
-    let mut source: &(dyn std::error::Error + 'static) = error;
-    loop {
-        if let Some(status) = source.downcast_ref::<crate::opcua::service::StatusFault>() {
-            return Some(StatusCode(status.code));
-        }
-        source = source.source()?;
-    }
 }
 
 pub(super) fn service_item(error: PlcError) -> ItemError {

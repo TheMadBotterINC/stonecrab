@@ -140,6 +140,16 @@ pub(super) struct StatusFault {
     pub(super) name: &'static str,
 }
 
+pub(super) fn service_status(error: &PlcError) -> Option<StatusCode> {
+    let mut source: &(dyn std::error::Error + 'static) = error;
+    loop {
+        if let Some(status) = source.downcast_ref::<StatusFault>() {
+            return Some(StatusCode(status.code));
+        }
+        source = source.source()?;
+    }
+}
+
 pub(super) fn status_error(status: StatusCode) -> PlcError {
     let source = StatusFault {
         code: status.0,
