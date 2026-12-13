@@ -834,22 +834,29 @@ fn reordered_changes(handle: u32) -> Reaction {
 }
 
 #[test]
+fn opcua_cyclic_coalescing_accepts_exactly_one_queue_slot_per_tag() {
+    check_ordered_ticks(QueuePolicy::CoalesceLatest, 2);
+}
+
+#[test]
 fn opcua_cyclic_tags_with_the_same_interval_share_a_tick_in_request_order() {
+    check_ordered_ticks(QueuePolicy::Backpressure, 1);
+}
+
+fn check_ordered_ticks(queue: QueuePolicy, slots: usize) {
     let mut rig = cyclic_peer(reordered_changes);
     rig.config = ConnectionConfig::builder("opcua", rig.config.endpoint().clone())
         .driver_options(Arc::clone(rig.config.driver_options().unwrap()))
         .limits(
             ResourceLimits::builder()
-                .max_queued_events(1)
+                .max_queued_events(slots)
                 .build()
                 .unwrap(),
         )
         .build()
         .unwrap();
     let period = Duration::from_millis(25);
-    let mut stream = rig
-        .start(cyclic_request(period, QueuePolicy::Backpressure))
-        .unwrap();
+    let mut stream = rig.start(cyclic_request(period, queue)).unwrap();
     let start = rig.clock.now();
     for tick in 1..=3 {
         for (tag, value, status) in [("first", 7, 0), ("second", 99, 0x0480)] {
@@ -865,6 +872,7 @@ fn opcua_cyclic_tags_with_the_same_interval_share_a_tick_in_request_order() {
         }
     }
     assert_eq!(stream.loss().server_overflow, 1);
+    assert_eq!(stream.loss().coalesced, 0);
     assert_eq!(stream.loss().dropped, 0);
     assert_eq!(stream.loss().skipped, 0);
 }

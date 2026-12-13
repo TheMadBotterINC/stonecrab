@@ -73,7 +73,9 @@ impl Schedule {
     }
 
     pub(super) fn poll(&mut self, ticket: &Ticket, cx: &mut Context<'_>) -> Result<()> {
-        if self.batch.is_none() {
+        let batch = if let Some(batch) = &mut self.batch {
+            batch
+        } else {
             let clock = &ticket.session.clock;
             if clock.now() < self.due {
                 let timer = self.timer.get_or_insert_with(|| {
@@ -107,11 +109,9 @@ impl Schedule {
                 return Ok(());
             }
             sender.count_skipped(missed);
-            self.batch = Some(Box::pin(emit(sender, samples)));
-        }
-        if let Some(batch) = &mut self.batch
-            && let Poll::Ready(result) = batch.as_mut().poll(cx)
-        {
+            self.batch.insert(Box::pin(emit(sender, samples)))
+        };
+        if let Poll::Ready(result) = batch.as_mut().poll(cx) {
             self.batch = None;
             result?;
         }

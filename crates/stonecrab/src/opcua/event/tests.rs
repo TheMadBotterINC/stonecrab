@@ -218,6 +218,23 @@ fn opcua_event_fields_are_mapped_by_position_against_the_tag_config_keys() {
 }
 
 #[test]
+fn opcua_empty_event_without_any_selected_fields_is_not_a_valid_structure() {
+    let mut budget = 1;
+    let event = item(
+        TagId::new("empty").unwrap(),
+        &[],
+        Vec::new(),
+        Instant::now(),
+        &mut budget,
+    );
+    assert_eq!(
+        event.outcome().as_ref().unwrap_err().kind(),
+        ErrorKind::MalformedData
+    );
+    assert_eq!(budget, 1);
+}
+
+#[test]
 fn opcua_event_missing_extra_or_undecodable_fields_fail_only_the_item() {
     let mut budget = 20;
     let tag = TagId::new("alarm").unwrap();
