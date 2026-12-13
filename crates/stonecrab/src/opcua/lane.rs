@@ -562,6 +562,15 @@ impl Lane {
                 }
                 | Service::BrowseNextResponse {
                     response_header, ..
+                }
+                | Service::CreateSubscriptionResponse {
+                    response_header, ..
+                }
+                | Service::CreateMonitoredItemsResponse {
+                    response_header, ..
+                }
+                | Service::PublishResponse {
+                    response_header, ..
                 } => Some(response_header),
                 _ => None,
             };

@@ -105,6 +105,42 @@ fn status_source(problem: &PlcError) -> &StatusFault {
 }
 
 #[test]
+fn opcua_subscription_responses_must_echo_the_request_handle() {
+    for (encoding_id, hex) in [
+        (
+            790_u16,
+            include_str!("../../../../../fixtures/opcua/services/CreateSubscriptionResponse.hex"),
+        ),
+        (
+            754,
+            include_str!("../../../../../fixtures/opcua/services/CreateMonitoredItemsResponse.hex"),
+        ),
+        (
+            829,
+            include_str!("../../../../../fixtures/opcua/services/PublishResponse.hex"),
+        ),
+    ] {
+        // These independent bodies carry handle 42. The channel request ID is 1.
+        let mut body = vec![1, 0];
+        body.extend(encoding_id.to_le_bytes());
+        body.extend(
+            hex.split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap()),
+        );
+        let expected = decode_service(&body).unwrap();
+        let rig = Rig::new(
+            Script::strict(vec![Step::respond(move |_| {
+                Some(message(1, 1, 17, 29, &body))
+            })]),
+            1,
+        );
+        let err = ready(&mut rig.request()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::MalformedData, "{expected:?}");
+        assert!(err.to_string().contains("foreign response handle"));
+    }
+}
+
+#[test]
 fn opcua_a_response_is_matched_by_request_id() {
     let mut seen = 0;
     let rig = Rig::new(
