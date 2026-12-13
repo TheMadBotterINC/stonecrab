@@ -2,8 +2,8 @@
 Baseline: `upstream/manifest.toml`, Apache PLC4X v1.0.0 (tag `v1.0.0`),
 commit `ea229918f5d07700e04d7d69ab1645da679cb700`.
 
-S119 adds [custom structure reads](#custom-structure-reads) to the opt-in
-driver. S118 supports native change-of-state, cyclic and
+The opt-in driver supports [custom structure reads](#custom-structure-reads)
+from S119 and [custom structure writes](#custom-structure-writes) from S120. S118 supports native change-of-state, cyclic and
 event subscriptions. A Session shares one outstanding Publish across receivers.
 See [subscription evidence](#native-subscriptions)
 and the [module guide](../../crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions).
@@ -64,7 +64,7 @@ Status vocabulary, as used in the Status column:
   a test name under `crates/stonecrab`, and each test id in its Test ids column is a name a
   Rust source or fuzz target carries. No other row here is subject to those checks.
 
-Row count: 249 rows with ids (every table), 208 `implemented`, 3 `planned (M3)` and 38
+Row count: 249 rows with ids (every table), 209 `implemented`, 2 `planned (M3)` and 38
 `deferred`. The Divergences, quirk and Go tables reuse no ids. S43 wrote 228 rows (195
 planned, 33 deferred); S76 added 13 planned divergence rows and moved five planned rows to
 `deferred` under decision E16; S83 implemented 12 planned rows (`OPCUA-ADDR-*`, the quirk
@@ -381,10 +381,10 @@ Go accepts only `ns=<n>;<i|s|g|b>=<id>[;<datatype>]` (`OPCUA-GO-TAG`).
 | --- | --- | --- | --- | --- |
 | OPCUA-WRITE-REQUEST | A `WriteValue` per tag with the attribute id and IndexRange, value only (no status or timestamps) (Conn:2365-2411). | The same; a write to a partial array (IndexRange) must supply an array, even for one element. | implemented | `opcua_write_value_carries_attribute_and_index_range`, `opcua_an_index_range_write_needs_an_array_value`, `opcua_write_sends_value_only_without_status_or_timestamps` |
 | OPCUA-WRITE-TYPE-SELECT | The data type is the tag `;TYPE` suffix, else the type the server declares (DataType, ValueRank, ArrayDimensions, AccessLevel, cached per session), else inferred from the Java value; an abstract UInteger node picks an unsigned type sized to the value (Conn:2096-2125). | The same precedence. A suffix fixes the element type; otherwise DataType, ValueRank, ArrayDimensions and AccessLevel are read per node, batched within the item limit and cached per session with bounded FIFO replacement. A new session has a fresh cache. Only absent/unsupported attributes permit explicit inference; other failures remain errors. Abstract UInteger chooses the smallest fitting unsigned type. Ranged tags hint List, even for one index; whole-array writes without a range use metadata/inference. Core exact tag-hint checks remain unchanged. | implemented | `opcua_the_tag_suffix_beats_the_server_declared_type`, `opcua_the_server_declared_type_is_used_without_a_suffix`, `opcua_an_abstract_uinteger_node_picks_an_unsigned_type_sized_to_the_value`, `opcua_server_attributes_are_cached_per_session` |
-| OPCUA-WRITE-TYPES | Writable types: BOOL, BYTE, WORD, DWORD, LWORD, USINT, SINT, UINT, INT, UDINT, DINT, ULINT, LINT, REAL, LREAL, CHAR, STRING, WCHAR, WSTRING (the four string types all sent as OPC String), DATE_AND_TIME, TIME (Conn:2096-2125). | Boolean, signed/unsigned integers, Float/Double, strings/characters, TIME and DateTime encode to their matching built-ins; ByteString is additive. Arrays/matrices flatten row-major with checked rank/shape. WORD/DWORD/LWORD/WSTRING remain unavailable suffixes; UInt16/32/64 and Unicode String cover their wire representations. LDATE_AND_TIME uses DateTime ticks too; other IEC calendar/time suffix writes and custom structures remain typed Unsupported. Integer conversions are checked and floating narrowing must be exact. | implemented | `opcua_each_writable_type_encodes_as_its_built_in_variant`, `opcua_the_four_string_types_are_sent_as_opc_string`, `opcua_an_array_write_encodes_a_variant_array` |
+| OPCUA-WRITE-TYPES | Writable types: BOOL, BYTE, WORD, DWORD, LWORD, USINT, SINT, UINT, INT, UDINT, DINT, ULINT, LINT, REAL, LREAL, CHAR, STRING, WCHAR, WSTRING (the four string types all sent as OPC String), DATE_AND_TIME, TIME (Conn:2096-2125). | Boolean, signed/unsigned integers, Float/Double, strings/characters, TIME and DateTime encode to their matching built-ins; ByteString is additive. Arrays/matrices flatten row-major with checked rank/shape. WORD/DWORD/LWORD/WSTRING remain unavailable suffixes; UInt16/32/64 and Unicode String cover their wire representations. LDATE_AND_TIME uses DateTime ticks too; other IEC calendar/time suffix writes remain typed Unsupported. The structure row below covers unqualified scalar tags. Integer conversions are checked and floating narrowing must be exact. | implemented | `opcua_each_writable_type_encodes_as_its_built_in_variant`, `opcua_the_four_string_types_are_sent_as_opc_string`, `opcua_an_array_write_encodes_a_variant_array` |
 | OPCUA-WRITE-TIME | TIME is written as an Int32 of milliseconds (Conn:2334-2358). | Exact Int32 milliseconds; fractional milliseconds and overflow are `InvalidDataType`, never truncated. | implemented | `opcua_time_is_written_as_int32_milliseconds`, `opcua_a_time_that_overflows_int32_is_rejected` |
 | OPCUA-WRITE-DATETIME | DATE_AND_TIME is written as `toEpochSecond` of the value (Conn:2337), while reads convert OPC ticks (1767-1774): the asymmetry looks like a defect but was not run (manifest UNCERTAIN note). | Written as checked OPC UA DateTime ticks since 1601-01-01, requiring exact 100 ns alignment; finer values and overflow are rejected. Representable instants round-trip, including before 1970. Native open62541 readback verifies the divergence `OPCUA-DIV-DATETIME-WRITE`. | implemented | `opcua_a_date_time_written_then_read_returns_the_same_instant`, `opcua_date_time_is_encoded_as_ticks_since_1601` |
-| OPCUA-WRITE-STRUCT | A `PlcStruct` value is encoded back into a custom-structure ExtensionObject from the resolved definition (manifest `operations.write`; Conn:2365-2411). | The same, using the resolved `StructureDefinition`; an unresolvable structure is a per-item error. | planned (M3) | `planned:opcua_a_structure_value_is_encoded_into_an_extension_object`, `planned:opcua_a_structure_with_an_unknown_field_is_a_per_item_error` |
+| OPCUA-WRITE-STRUCT | A `PlcStruct` value is encoded back into a custom-structure ExtensionObject from the resolved definition (manifest `operations.write`; Conn:2365-2411). | Resolve the custom type and encode an ordered scalar binary ExtensionObject. Missing definitions, missing required fields and unknown names reject the item. Keep the existing lost-reply rule. | implemented | `opcua_a_structure_value_is_encoded_into_an_extension_object`, `opcua_a_structure_with_an_unknown_field_is_a_per_item_error`, `opcua_a_lost_structure_write_reply_is_unknown_after_one_transmission`, `opcua_interop_custom_structure_write_then_read_round_trips` |
 | OPCUA-WRITE-STATUS | Write status maps like read, with REMOTE_ERROR as the fallback (Conn:1971-1993). | Same classification as Read, including BadNotWritable as AccessDenied. Every device result keeps its exact numeric status; unknown codes remain Internal with the code retained. A Write result-count mismatch is MalformedData and never authorizes replay. | implemented | `opcua_bad_not_writable_is_access_denied_on_write`, `opcua_any_other_bad_write_status_keeps_its_code` |
 | OPCUA-WRITE-UNSUPPORTED | Any other type throws `PlcRuntimeException` "Unsupported write tag type" (Conn:2359-2360). | Typed `InvalidDataType` or `Unsupported` per-item errors. Deep/oversized trees return ResourceLimit, with bounded iterative traversal and disposal of rejected/abandoned owned requests. | implemented | `opcua_an_unsupported_write_type_is_a_typed_error_not_a_panic` |
 
@@ -701,7 +701,7 @@ See [S96 evidence](../evidence/opcua-s96.md).
 Six assigned rows close through the public core Bytes/PlcStruct representations and
 independent source/server timestamps. CORE-VALUE-BYTES closes and a Stonecrab-owned
 CORE-VALUE-STRUCT contract records construction limits; custom ExtensionObject mapping
-lands separately for reads in S119. Writes remain S120. LocalizedText charges three shared response nodes, including null
+lands separately for reads in S119 and writes in S120. LocalizedText charges three shared response nodes, including null
 parts; arrays/matrices preflight that cost and their extra composite depth. Failed
 mapping leaves the response budget intact. Bad status retains the existing item failure
 precedence, with code/name and both timestamps kept; this does not treat unusable data
@@ -730,7 +730,7 @@ Exact conversions and shape checks precede Write I/O. Device statuses remain cor
 possible transmission is tracked per exchange, independent of concurrent requests.
 Lost/unusable exchange replies become Unknown without retries. Wrong verified response
 counts remain the explicit MalformedData error; callers must never infer safe replay.
-Custom structure writes remain S120. See [ADR-0038](../adr/0038-staged-opcua-writes.md)
+S120 extends this path to custom structures. See [ADR-0038](../adr/0038-staged-opcua-writes.md)
 and [S100 evidence](../evidence/opcua-s100.md). The 23 upstream codec vectors now have
 17 byte-exact round-trips, one established NodeId canonicalization and five named refusals at S100. S115 supersedes those refusals.
 
@@ -786,3 +786,16 @@ one-dimensional array members and preservation of unresolved bytes.
 error behavior. Nested structures and enumeration fields remain deferred.
 The [driver guide](../../crates/stonecrab/docs/components/opcua.md#custom-structure-reads)
 lists the supported representations and lookup order.
+
+## Custom structure writes
+
+S120 closes the structure write row. The [public API](../../crates/stonecrab/docs/components/opcua.md#custom-structure-writes)
+matches fields by exact name and sends only eligible items. The first
+application operation on a fresh open62541 Session wrote a structure with
+three fields supplied in reverse order. A second, read-only target was
+rejected locally. Reading back both variables confirmed the update and the
+unchanged read-only value. The test restored the writable target.
+
+[ADR-0057](../adr/0057-opcua-structure-writes.md) explains the metadata
+requirements. The [verification record](../evidence/opcua-s120.md) covers
+the independent server, scripted failures and the write budget.

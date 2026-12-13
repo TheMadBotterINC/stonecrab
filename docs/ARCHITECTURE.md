@@ -15,7 +15,9 @@ S116 and S117 enable native change-of-state subscriptions on one shared Session
 reports and ordered event delivery
 ([ADR-0055](./adr/0055-opcua-cyclic-events.md)). S119 adds custom binary
 structure reads with a bounded Session cache
-([ADR-0056](./adr/0056-opcua-structure-reads.md)).
+([ADR-0056](./adr/0056-opcua-structure-reads.md)). S120 adds the corresponding
+scalar structure writes through the existing staged Write operation
+([ADR-0057](./adr/0057-opcua-structure-writes.md)).
 
 This document is the diagram set for the crate. It is organized from the outside in: module map first, then the public contract at the crate root (the core), then the layers beneath it, then the dynamic behavior (state machines and sequences) that the static diagrams cannot show.
 
@@ -1558,6 +1560,12 @@ match triggers legacy dictionary lookup on the same Session. These lookups
 share the value request's deadline and cancellation token. Successful decoding
 returns an ordered Struct. An unresolved body retains its encoding ID and bytes.
 Only the original value response supplies the sample time and status.
+
+For a scalar Struct write, resolve the variable's declared type and default
+binary encoding without fetching its value. A valid writable layout can be
+reused only for that variable on the same Session. Validate supplied names
+and encode fields in declaration order before including the item in the
+ordinary Write request. A lost reply leaves the transmitted items Unknown.
 
 Operations drive channel renewal and session-expiry recovery (S109). For all three
 native subscription kinds, `Subscription::recv` drives one shared Publish
