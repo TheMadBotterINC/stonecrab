@@ -568,7 +568,7 @@ impl OpcuaConnection {
         request: &WriteRequest,
         started: std::time::Instant,
     ) -> Result<WriteResponse> {
-        use crate::opcua::{OpcuaDataType, attributes, read, write};
+        use crate::opcua::{read, structure::Resolver, write};
         if self.access == crate::AccessPolicy::ReadOnly {
             return Err(PlcError::new(
                 ErrorKind::Unsupported(Operation::Write),
@@ -617,43 +617,45 @@ impl OpcuaConnection {
         let mut tags = Vec::new();
         let mut prepared = Vec::new();
         let mut budget = write::value::Budget::new(self.limits.max_buffered_bytes().get());
+        let resolver = Resolver {
+            session: &session,
+            deadline,
+            cancel: &cancel,
+        };
         for (item, node) in request.items().iter().zip(nodes) {
-            let attributes = if node.attribute_id == 13
-                && read::address(item.tag())?.data_type() == OpcuaDataType::Null
-            {
-                match attributes::resolve(
-                    &session,
+            let target = self
+                .while_open(write::resolve(
+                    &resolver,
+                    item,
                     &node,
                     self.limits.max_items_per_request(),
-                    deadline,
-                    &cancel,
-                )
-                .await
-                {
-                    Ok(attributes) => attributes,
-                    Err(error)
-                        if session.lane.is_failed()
-                            || matches!(
-                                error.kind(),
-                                ErrorKind::Timeout
-                                    | ErrorKind::Cancelled
-                                    | ErrorKind::Disconnected
-                                    | ErrorKind::Backpressure
-                                    | ErrorKind::ResourceLimit
-                                    | ErrorKind::Internal
-                            ) =>
-                    {
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        local.push(write::rejected(item.tag().id().clone(), error));
-                        continue;
-                    }
+                ))
+                .await;
+            let staged = match target {
+                Ok(write::Target::BuiltIn(attributes)) => {
+                    write::node(item, node, &attributes, &mut budget)
                 }
-            } else {
-                attributes::Attributes::default()
+                Ok(write::Target::Structure(value, layout)) => session
+                    .structures
+                    .encode(layout, value, &mut budget)
+                    .map(|variant| write::with_value(node, variant)),
+                Err(error)
+                    if session.lane.is_failed()
+                        || matches!(
+                            error.kind(),
+                            ErrorKind::Timeout
+                                | ErrorKind::Cancelled
+                                | ErrorKind::Disconnected
+                                | ErrorKind::Backpressure
+                                | ErrorKind::ResourceLimit
+                                | ErrorKind::Internal
+                        ) =>
+                {
+                    return Err(error);
+                }
+                Err(error) => Err(error),
             };
-            match write::node(item, node, &attributes, &mut budget) {
+            match staged {
                 Ok(node) => {
                     tags.push(item.tag().id().clone());
                     prepared.push(node);

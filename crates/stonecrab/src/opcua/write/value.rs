@@ -48,12 +48,7 @@ pub(in crate::opcua) fn encode(
     let mut remaining = *budget;
     let (leaves, dimensions) = flatten(value, &mut remaining)?;
     check_shape(&dimensions, address, attributes)?;
-    if attributes.access.is_some_and(|access| access & 2 == 0) {
-        return Err(PlcError::new(
-            ErrorKind::AccessDenied,
-            "OPC UA variable is not writable",
-        ));
-    }
+    check_access(attributes)?;
     let encoding = select(address.data_type(), attributes.data_type, &leaves)?;
     let value = if matches!(value, PlcValue::Null) {
         VariantValue::Null
@@ -124,6 +119,16 @@ fn flatten<'a>(
         return Err(invalid());
     }
     Ok((leaves, dimensions))
+}
+
+pub(in crate::opcua) fn check_access(attributes: &Attributes) -> Result<()> {
+    if attributes.access.is_some_and(|access| access & 2 == 0) {
+        return Err(PlcError::new(
+            ErrorKind::AccessDenied,
+            "OPC UA variable is not writable",
+        ));
+    }
+    Ok(())
 }
 
 pub(in crate::opcua) fn check_shape(

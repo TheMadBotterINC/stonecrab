@@ -124,7 +124,7 @@ fn lock(session: &Session) -> MutexGuard<'_, Vec<(NodeId, Attributes)>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Structure writes need the complete DataType NodeId, including its namespace.
+/// Structure writes need the complete `DataType` `NodeId`, including its namespace.
 /// Keep the ordinary type selection and browse cache restricted to built-ins.
 pub(super) fn structure(values: Vec<DataValue>) -> Result<(NodeId, Attributes)> {
     let (declared, attributes) = parts(values)?;

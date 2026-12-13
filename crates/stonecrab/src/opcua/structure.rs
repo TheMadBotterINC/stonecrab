@@ -1,4 +1,6 @@
-//! Resolve custom binary structures against the Session that supplied the value.
+//! Resolve custom binary structures on the Session performing the Read or Write.
+//!
+//! # Compatibility: docs/parity/opcua.md#OPCUA-WRITE-STRUCT
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-READ-STRUCT-RESOLVE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-TYPE-EXTENSION-OBJECT
@@ -9,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::codec::{
     DataValue, Depth, ExpandedNodeId, ExtensionBody, ExtensionObject, NodeId, QualifiedName,
-    Scalar, UaByteString, UaString, VariantValue,
+    Scalar, UaByteString, UaString, Variant, VariantValue,
 };
 use super::generated::browse_description::BrowseDescription;
 use super::generated::browse_direction::BrowseDirection;
@@ -18,13 +20,15 @@ use super::generated::read_value_id::ReadValueId;
 use super::generated::structure_field::StructureField;
 use super::generated::structure_type::StructureType;
 use super::session::Session;
-use super::{attributes, browse, value};
+use super::write::value::{Budget, check_access, check_shape};
+use super::{OpcuaAddress, attributes, browse, value};
 use crate::{
     CancellationToken, Deadline, ErrorKind, Operation, PlcError, PlcStruct, PlcValue, Result,
 };
 
 mod decode;
 mod dictionary;
+mod encode;
 
 #[derive(Debug)]
 struct Definition {
@@ -48,6 +52,14 @@ impl Definition {
         if default_encoding_id != *encoding {
             return Ok(None);
         }
+        Self::from_fields(structure_type, fields, Operation::Read).map(Some)
+    }
+
+    fn from_fields(
+        structure_type: StructureType,
+        fields: Option<Vec<StructureField>>,
+        operation: Operation,
+    ) -> Result<Self> {
         let optional = match structure_type {
             StructureType::StructureTypeStructure => false,
             StructureType::StructureTypeStructureWithOptionalFields => true,
@@ -55,15 +67,15 @@ impl Definition {
             | StructureType::StructureTypeUnionWithSubtypedValues
             | StructureType::StructureTypeStructureWithSubtypedValues => {
                 return Err(PlcError::new(
-                    ErrorKind::Unsupported(Operation::Read),
+                    ErrorKind::Unsupported(operation),
                     "OPC UA unions and subtyped structure values are unsupported",
                 ));
             }
         };
-        Ok(Some(Self {
+        Ok(Self {
             fields: fields.unwrap_or_default(),
             optional,
-        }))
+        })
     }
 
     fn decode(&self, body: &[u8], budget: &mut usize) -> Result<PlcValue> {
@@ -71,38 +83,99 @@ impl Definition {
     }
 }
 
-// Cache only successfully decoded layouts, so the decoder's field, name,
-// rank and built-in type bounds apply. Drop unused descriptions before
-// retention. A long encoding id can still be decoded without caching it.
+// A successful read proves the encoding, but never proves a variable is writable.
+// Only a write lookup may associate an exact, checked target with a layout.
+pub(super) struct Layout {
+    encoding: NodeId,
+    definition: Definition,
+    writable: Option<NodeId>,
+}
+
+impl Layout {
+    fn new(encoding: NodeId, mut definition: Definition, writable: Option<NodeId>) -> Self {
+        for field in &mut definition.fields {
+            field.description = super::codec::LocalizedText::default();
+        }
+        Self {
+            encoding,
+            definition,
+            writable,
+        }
+    }
+}
+
 const CACHE_ENTRIES: usize = 64;
 const MAX_KEY_BYTES: usize = 4096;
 
 #[derive(Default)]
-pub(super) struct Cache(Mutex<VecDeque<(NodeId, Arc<Definition>)>>);
+pub(super) struct Cache(Mutex<VecDeque<Arc<Layout>>>);
 
 impl Cache {
-    fn get(&self, encoding: &NodeId) -> Option<Arc<Definition>> {
+    fn get(&self, encoding: &NodeId) -> Option<Arc<Layout>> {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .find(|(id, _)| id == encoding)
-            .map(|(_, def)| Arc::clone(def))
+            .find(|entry| entry.encoding == *encoding)
+            .cloned()
     }
 
-    fn remember(&self, encoding: &NodeId, mut definition: Definition) {
-        if encoding.length_in_bytes(Depth::new()).unwrap_or(usize::MAX) > MAX_KEY_BYTES {
+    fn writable(&self, variable: &NodeId) -> Option<Arc<Layout>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|entry| entry.writable.as_ref() == Some(variable))
+            .cloned()
+    }
+
+    fn remember(&self, encoding: &NodeId, definition: Definition) {
+        self.insert(Arc::new(Layout::new(encoding.clone(), definition, None)));
+    }
+
+    fn insert(&self, layout: Arc<Layout>) {
+        if std::iter::once(&layout.encoding)
+            .chain(layout.writable.as_ref())
+            .any(|id| id.length_in_bytes(Depth::new()).unwrap_or(usize::MAX) > MAX_KEY_BYTES)
+        {
             return;
         }
-        for field in &mut definition.fields {
-            field.description = super::codec::LocalizedText::default();
-        }
         let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        entries.retain(|(id, _)| id != encoding);
+        if entries.iter().any(|entry| Arc::ptr_eq(entry, &layout)) {
+            return;
+        }
+        entries.retain(|entry| entry.encoding != layout.encoding);
         if entries.len() >= CACHE_ENTRIES {
             entries.pop_front();
         }
-        entries.push_back((encoding.clone(), Arc::new(definition)));
+        entries.push_back(layout);
+    }
+
+    /// Reserve the complete scalar envelope in a temporary budget. A local
+    /// rejection consumes no capacity and never primes the Session cache.
+    pub(super) fn encode(
+        &self,
+        layout: Arc<Layout>,
+        value: &PlcStruct,
+        budget: &mut Budget,
+    ) -> Result<Variant> {
+        let mut remaining = *budget;
+        // Variant discriminator, NodeId, binary tag and Int32 length.
+        let size = layout.encoding.length_in_bytes(Depth::new())?;
+        remaining.charge_bytes(size.saturating_add(6))?;
+        let body = encode::encode(
+            &layout.definition.fields,
+            layout.definition.optional,
+            value,
+            &mut remaining,
+        )?;
+        let object = ExtensionObject {
+            type_id: ExpandedNodeId::local(layout.encoding.clone()),
+            body: ExtensionBody::Raw(UaByteString::new(body)),
+        };
+        self.insert(layout);
+        *budget = remaining;
+        Ok(Variant::scalar(Scalar::ExtensionObject(object)))
     }
 }
 
@@ -145,8 +218,8 @@ impl Resolver<'_> {
         let Some(body) = bytes.as_bytes() else {
             return opaque(id, bytes, budget);
         };
-        if let Some(definition) = self.session.structures.get(id) {
-            return definition.decode(body, budget);
+        if let Some(layout) = self.session.structures.get(id) {
+            return layout.definition.decode(body, budget);
         }
         let definition = if let Some(modern) = self.modern(variable, id).await? {
             modern
@@ -165,14 +238,70 @@ impl Resolver<'_> {
         else {
             return Ok(None);
         };
+        let Some(service) = self.type_definition(&data_type).await? else {
+            return Ok(None);
+        };
+        Definition::modern(encoding, service)
+    }
+
+    async fn type_definition(&self, data_type: &NodeId) -> Result<Option<Service>> {
         let VariantValue::Scalar(Scalar::ExtensionObject(ExtensionObject {
             body: ExtensionBody::Known(service),
             ..
-        })) = self.attribute(&data_type, 23).await?
+        })) = self.attribute(data_type, 23).await?
         else {
             return Ok(None);
         };
-        Definition::modern(encoding, *service)
+        Ok(Some(*service))
+    }
+
+    pub(super) async fn write_layout(
+        &self,
+        variable: &NodeId,
+        address: &OpcuaAddress,
+        capacity: NonZeroUsize,
+    ) -> Result<Arc<Layout>> {
+        if let Some(layout) = self.session.structures.writable(variable) {
+            return Ok(layout);
+        }
+        let queries = attributes::queries(variable);
+        let values =
+            attributes::read(self.session, &queries, capacity, self.deadline, self.cancel).await?;
+        let (data_type, metadata) = attributes::structure(values)?;
+        check_shape(&[], address, &metadata)?;
+        check_access(&metadata)?;
+        let (encoding, definition) = if let Some(Service::StructureDefinition {
+            default_encoding_id,
+            structure_type,
+            fields,
+            ..
+        }) = self.type_definition(&data_type).await?
+        {
+            (
+                default_encoding_id,
+                Definition::from_fields(structure_type, fields, Operation::Write)?,
+            )
+        } else {
+            let encoding =
+                browse::binary_encoding(self.session, &data_type, self.deadline, self.cancel)
+                    .await?
+                    .ok_or_else(unresolved)?;
+            let definition = self
+                .legacy(&encoding)
+                .await
+                .map_err(write_error)?
+                .ok_or_else(unresolved)?;
+            (encoding, definition)
+        };
+        // The namespace-zero IDs include null and the standard service cases.
+        if encoding.namespace == 0 {
+            return Err(unresolved());
+        }
+        Ok(Arc::new(Layout::new(
+            encoding,
+            definition,
+            Some(variable.clone()),
+        )))
     }
 
     async fn legacy(&self, encoding: &NodeId) -> Result<Option<Definition>> {
@@ -243,6 +372,21 @@ impl Resolver<'_> {
             .unwrap_or_default()
             .value)
     }
+}
+
+fn unresolved() -> PlcError {
+    PlcError::new(
+        ErrorKind::Unsupported(Operation::Write),
+        "OPC UA custom structure has no usable binary encoding or definition",
+    )
+}
+
+fn write_error(error: PlcError) -> PlcError {
+    if error.kind() == ErrorKind::Unsupported(Operation::Read) {
+        return PlcError::new(ErrorKind::Unsupported(Operation::Write), error.to_string())
+            .with_source(error);
+    }
+    error
 }
 
 fn opaque(encoding: &NodeId, bytes: &UaByteString, budget: &mut usize) -> Result<PlcValue> {

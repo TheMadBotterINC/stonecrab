@@ -200,6 +200,9 @@ src/opcua/structure/decode/tests.rs
 src/opcua/structure/decode.rs
 src/opcua/structure/dictionary/tests.rs
 src/opcua/structure/dictionary.rs
+src/opcua/structure/encode/tests.rs
+src/opcua/structure/encode.rs
+src/opcua/structure/tests/write.rs
 src/opcua/structure/tests.rs
 src/opcua/structure.rs
 src/opcua/subscription/tests.rs
