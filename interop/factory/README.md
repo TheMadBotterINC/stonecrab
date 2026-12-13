@@ -76,8 +76,13 @@ or electrical timing is simulated.
 Counters wrap at 65,536. The meter integrates power over simulation ticks,
 CNC speed and motor vibration follow load, and proximity pulses stop when the
 belt stops. [plant.py](plant.py) can reproduce any tick directly. Network
-scheduling determines which ticks an application observes. The OPC UA variables
-serve reads on demand. This rig exercises polling and browse.
+scheduling determines which ticks an application observes.
+
+The peer updates the eight read-only OPC UA variables with one source timestamp
+per tick. A Python test uses an asyncua subscription and checks that Publish
+delivers changes for CNC speed and motor vibration across two timestamps.
+The Rust examples here use browse and polling. The peer test alone makes no
+claim about the Rust driver's support for native subscriptions.
 
 ## Validate profiles offline
 
@@ -116,8 +121,8 @@ All peers and test dependencies stay outside the Rust package. See
 
 On macOS arm64 with Colima and Docker Compose 5.7.1, the integrated check
 passed with ports 25020, 25021 and 24840 and `--outage`. The Rust example
-suites passed 14 tests. The eight Python tests covered all 126 statements and
-24 branches in the model and server. Browse returned four read-only UInt16
+suites passed 15 tests. The nine Python tests covered all 131 statements and
+26 branches in the model and server. Browse returned four read-only UInt16
 variables without truncation. All 12 readbacks had status zero.
 
 The clean run delivered 380 Good measurements. The fault run delivered 380
