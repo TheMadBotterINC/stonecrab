@@ -88,6 +88,8 @@ pub(crate) struct Options {
     /// `serialize` and `length_in_bytes` and to every external type (ADR-0034 decision 3).
     /// `None` leaves the signatures as they are; `external` needs it.
     pub(crate) depth: Option<String>,
+    /// Additional decode limits for arrays, keyed by complex element type.
+    pub(crate) array_limits: BTreeMap<String, u32>,
     /// The hand-written types the output calls instead of generating them, by mspec name.
     pub(crate) external: BTreeMap<String, External>,
 }
@@ -840,6 +842,7 @@ impl<'a> Ctx<'a> {
         }
         self.check_external()?;
         self.find_implicit_cases()?;
+        let mut unused_limits = self.options.array_limits.clone();
         let mut wire = BTreeSet::new();
         let mut sized = BTreeSet::new();
         let mut nested: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
@@ -864,7 +867,11 @@ impl<'a> Ctx<'a> {
                         ..
                     } = &field.kind
                     {
-                        if self.def(name, field.line, &def.name)?.form == TypeForm::Enum {
+                        let is_enum = self.def(name, field.line, &def.name)?.form == TypeForm::Enum;
+                        if !is_enum && matches!(field.kind, FieldKind::Array { .. }) {
+                            unused_limits.remove(name);
+                        }
+                        if is_enum {
                             wire.insert(name.clone());
                         } else if !self.options.external.contains_key(name) {
                             // An external type is a leaf here: a cycle through one is the
@@ -880,6 +887,13 @@ impl<'a> Ctx<'a> {
                     }
                 }
             }
+        }
+        if let Some(name) = unused_limits.keys().next() {
+            return Err(GenError {
+                line: 0,
+                type_name: name.clone(),
+                message: "array limit names no enabled complex array element".to_owned(),
+            });
         }
         for name in nested.keys() {
             check_recursion(name, &nested, &mut Vec::new())?;
@@ -1402,6 +1416,7 @@ mod tests {
                 })
                 .collect::<BTreeMap<_, _>>(),
             depth: None,
+            array_limits: BTreeMap::new(),
             external: BTreeMap::new(),
         }
     }

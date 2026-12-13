@@ -131,6 +131,38 @@ fn run_program(test: &str, body: &str) -> Result<(), String> {
 }
 
 #[test]
+fn configured_array_limits_apply_to_the_named_complex_element_only() {
+    let mut options = arrays();
+    options.array_limits.insert("Entry".to_owned(), 1);
+    let modules = run(ARRAYS, &options).expect("generates");
+    compile_and_run(
+        "complex-array-limit",
+        &modules,
+        &program(
+            r#"
+fn main() {
+    // Two words and two modes are valid next to one Entry.
+    let mut table = sample();
+    assert_eq!(parse_table(&table_bytes(&table), 1).unwrap(), (table.clone(), 0));
+    let entries = table.entries.as_mut().unwrap();
+    entries.push(entries[0].clone());
+    assert_eq!(parse_table(&table_bytes(&table), 1),
+        Err(ParseError::CountLimit { field: "entries", count: 2, max: 1 }));
+}
+"#,
+        ),
+    )
+    .expect("limit checked before reading entries");
+    for name in ["Missing", "Mode", "Table"] {
+        options.array_limits.clear();
+        options.array_limits.insert(name.to_owned(), 1);
+        let error = run(ARRAYS, &options).expect_err("a stale limit must fail generation");
+        assert!(error.contains(name), "missing element {name} in {error}");
+        assert!(error.contains("array limit"), "unexpected error: {error}");
+    }
+}
+
+#[test]
 fn generator_complex_array_count_is_checked_before_allocation() {
     let modules = run(ARRAYS, &arrays()).expect("generates");
     let table = modules.get("table").expect("the table module");

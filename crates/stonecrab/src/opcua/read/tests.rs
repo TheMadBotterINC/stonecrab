@@ -16,6 +16,7 @@ fn data(scalar: Scalar) -> DataValue {
 fn mapped(data: DataValue) -> ReadItem {
     let mut budget = crate::opcua::value::MAX_VALUE_NODES;
     item(
+        Operation::Read,
         TagId::new("sample").unwrap(),
         data,
         Instant::now(),
@@ -276,6 +277,7 @@ fn opcua_good_absent_and_explicit_null_values_share_the_response_node_budget() {
             ..DataValue::default()
         };
         let result = item(
+            Operation::Read,
             TagId::new("null").unwrap(),
             data,
             Instant::now(),
@@ -292,6 +294,7 @@ fn opcua_good_absent_and_explicit_null_values_share_the_response_node_budget() {
         };
         assert_eq!(
             item(
+                Operation::Read,
                 TagId::new("over").unwrap(),
                 data,
                 Instant::now(),
@@ -312,6 +315,7 @@ fn opcua_good_absent_and_explicit_null_values_share_the_response_node_budget() {
     };
     assert_eq!(
         item(
+            Operation::Read,
             TagId::new("bad").unwrap(),
             bad,
             Instant::now(),

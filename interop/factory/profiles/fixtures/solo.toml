@@ -1,0 +1,5 @@
+# Synthetic raw values for profiles/documented/modbus-rtu/solo_slm1_c.toml.
+# 250 tenths of a degree with the Celsius bit set. No device was read.
+[values]
+process_value = 250
+"process_value.celsius" = 4

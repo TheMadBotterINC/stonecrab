@@ -15,9 +15,11 @@ use crate::opcua::generated::browse_description::BrowseDescription;
 use crate::opcua::generated::browse_direction::BrowseDirection;
 use crate::opcua::generated::browse_result::BrowseResult as Page;
 use crate::opcua::generated::extension_object_definition::ExtensionObjectDefinition as Service;
+use crate::opcua::generated::node_class::NodeClass;
 use crate::opcua::generated::reference_description::ReferenceDescription;
 use crate::opcua::generated::view_description::ViewDescription;
 use crate::opcua::options::OpcuaOptions;
+use crate::opcua::service::service_status;
 use crate::opcua::session::Session;
 use crate::opcua::{OpcuaAddress, read, value};
 use crate::{
@@ -90,6 +92,29 @@ impl<'a> Points<'a> {
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<Page> {
+        self.page_for(
+            BrowseDescription {
+                node_id: node.clone(),
+                browse_direction: BrowseDirection::BrowseDirectionForward,
+                reference_type_id: NodeId::numeric(0, 33),
+                include_subtypes: true,
+                node_class_mask: 0,
+                result_mask: 0x3f,
+            },
+            max,
+            deadline,
+            cancel,
+        )
+        .await
+    }
+
+    async fn page_for(
+        &mut self,
+        description: BrowseDescription,
+        max: u32,
+        deadline: Deadline,
+        cancel: &CancellationToken,
+    ) -> Result<Page> {
         self.session.lane.check(deadline, cancel)?;
         let next = self.known.first().cloned();
         self.transmitted.store(false, Ordering::Release);
@@ -123,14 +148,7 @@ impl<'a> Points<'a> {
                             view_version: 0,
                         },
                         requested_max_references_per_node: max,
-                        nodes_to_browse: Some(vec![BrowseDescription {
-                            node_id: node.clone(),
-                            browse_direction: BrowseDirection::BrowseDirectionForward,
-                            reference_type_id: NodeId::numeric(0, 33),
-                            include_subtypes: true,
-                            node_class_mask: 0,
-                            result_mask: 0x3f,
-                        }]),
+                        nodes_to_browse: Some(vec![description]),
                     },
                     deadline,
                     cancel,
@@ -257,6 +275,92 @@ pub(super) async fn release_pending(
     }
 }
 
+/// Follow one unambiguous local reference for a type description. Never
+/// guess between multiple encodings or dictionaries. A continuation also
+/// makes the answer ambiguous, so release it through the normal owner.
+pub(super) async fn related(
+    session: &Session,
+    description: BrowseDescription,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Option<NodeId>> {
+    let target = unique_related(session, description, 2, |_| true, deadline, cancel).await?;
+    Ok(target.map(|r| r.node_id.node_id))
+}
+
+/// Legacy dictionaries may offer several encodings. Only the standard
+/// namespace-zero `Default Binary` browse name identifies the write target.
+pub(super) async fn binary_encoding(
+    session: &Session,
+    data_type: &NodeId,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Option<NodeId>> {
+    let description = BrowseDescription {
+        node_id: data_type.clone(),
+        browse_direction: BrowseDirection::BrowseDirectionForward,
+        reference_type_id: NodeId::numeric(0, 38), // HasEncoding
+        include_subtypes: false,
+        node_class_mask: 1, // Object
+        result_mask: 15,    // ReferenceTypeId, IsForward, NodeClass and BrowseName
+    };
+    let target = unique_related(
+        session,
+        description,
+        8,
+        |r| {
+            r.browse_name.namespace_index == 0
+                && r.browse_name.name.as_bytes() == Some(b"Default Binary")
+        },
+        deadline,
+        cancel,
+    )
+    .await?;
+    Ok(target
+        .filter(|r| r.node_class == NodeClass::NodeClassObject)
+        .map(|r| r.node_id.node_id))
+}
+
+/// A second matching name, even on a remote node, makes the choice ambiguous.
+/// Check the complete page before accepting a candidate or its local node id.
+async fn unique_related(
+    session: &Session,
+    description: BrowseDescription,
+    max: u32,
+    select: fn(&ReferenceDescription) -> bool,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Option<ReferenceDescription>> {
+    let mut points = Points::new(session);
+    let relation = description.reference_type_id.clone();
+    let forward = description.browse_direction == BrowseDirection::BrowseDirectionForward;
+    let page = points.page_for(description, max, deadline, cancel).await?;
+    if !points.known.is_empty() {
+        points.release(deadline, cancel).await?;
+        return Ok(None);
+    }
+    let references = page.references.unwrap_or_default();
+    if page.status_code.0 & 0xc000_0000 != 0
+        || references.len() > usize::try_from(max).unwrap_or(usize::MAX)
+    {
+        return Ok(None);
+    }
+    let mut matches = references.into_iter().filter(select);
+    let Some(reference) = matches.next() else {
+        return Ok(None);
+    };
+    if matches.next().is_some()
+        || reference.reference_type_id != relation
+        || reference.is_forward != forward
+        || reference.node_id.namespace_uri.is_some()
+        || reference.node_id.server_index.is_some()
+        || reference.node_id.node_id == NodeId::numeric(0, 0)
+    {
+        return Ok(None);
+    }
+    Ok(Some(reference))
+}
+
 struct Work {
     node: NodeId,
     index: Option<usize>,
@@ -266,6 +370,7 @@ struct Work {
 struct Walk {
     nodes: Vec<BrowseNode>,
     pending: VecDeque<Work>,
+    variables: Vec<(usize, NodeId)>,
     visited: BTreeSet<String>,
     max_nodes: usize,
     max_total: u32,
@@ -283,6 +388,7 @@ impl Walk {
                 depth: 0,
             }]),
             nodes: Vec::new(),
+            variables: Vec::new(),
             max_nodes,
             max_total: options.browse_max_total_nodes,
             max_depth: options.browse_max_depth,
@@ -313,16 +419,31 @@ impl Walk {
             self.truncated = true;
             return Ok(false);
         }
+        let browse_name = reference
+            .browse_name
+            .name
+            .text()
+            .transpose()
+            .map_err(|_utf8| malformed("browse name is not UTF-8"))?
+            .unwrap_or_default();
         let name = reference
             .display_name
             .text
             .as_ref()
-            .or(Some(&reference.browse_name.name))
             .and_then(crate::opcua::codec::UaString::text)
             .transpose()
-            .map_err(|_utf8| malformed("browse name is not UTF-8"))?
-            .unwrap_or_default();
-        let mut node = BrowseNode::new(Arc::new(OpcuaAddress::parse(&address)?), name)?;
+            .map_err(|_utf8| malformed("display name is not UTF-8"))?
+            .filter(|text| !text.is_empty())
+            .unwrap_or(browse_name);
+        let class = NodeClass::name_from_value(reference.node_class.value())
+            .and_then(|class| class.strip_prefix("nodeClass"))
+            .unwrap_or("Unspecified");
+        let mut node = BrowseNode::new(Arc::new(OpcuaAddress::parse(&address)?), name)?
+            .with_option("browse-name", browse_name)?
+            .with_option("node-class", class)?;
+        if reference.node_class == NodeClass::NodeClassVariable {
+            self.variables.push((self.nodes.len(), node_id.clone()));
+        }
         if let Some(parent) = work.index {
             node = node.with_parent(parent);
         }
@@ -344,7 +465,12 @@ impl Walk {
 
     fn failure(&mut self, work: &Work, error: ItemError) -> std::result::Result<(), ItemError> {
         if let Some(index) = work.index {
-            if let Some(node) = self.nodes.get_mut(index) {
+            // Metadata is read before expansion. Keep its status if both operations fail.
+            if let Some(node) = self
+                .nodes
+                .get_mut(index)
+                .filter(|node| node.error().is_none())
+            {
                 *node = node.clone().with_error(error);
             }
             Ok(())
@@ -359,6 +485,7 @@ pub(super) async fn walk(
     root: NodeId,
     options: &OpcuaOptions,
     max_nodes: usize,
+    capacity: std::num::NonZeroUsize,
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<(std::result::Result<Vec<BrowseNode>, ItemError>, bool)> {
@@ -423,21 +550,29 @@ pub(super) async fn walk(
                 break;
             }
         }
+        // A breadth-first frontier includes every sibling page and parent at this depth.
+        // Resolve even the leaves that a depth ceiling prevents us from expanding.
+        if !walk.variables.is_empty()
+            && walk
+                .pending
+                .front()
+                .is_none_or(|next| next.depth != work.depth)
+        {
+            super::browse_metadata::enrich(
+                session,
+                &mut walk.nodes,
+                std::mem::take(&mut walk.variables),
+                capacity,
+                deadline,
+                cancel,
+            )
+            .await?;
+        }
     }
     Ok((Ok(walk.nodes), walk.truncated))
 }
 
-fn service_status(error: &PlcError) -> Option<StatusCode> {
-    let mut source: &(dyn std::error::Error + 'static) = error;
-    loop {
-        if let Some(status) = source.downcast_ref::<crate::opcua::service::StatusFault>() {
-            return Some(StatusCode(status.code));
-        }
-        source = source.source()?;
-    }
-}
-
-fn service_item(error: PlcError) -> ItemError {
+pub(super) fn service_item(error: PlcError) -> ItemError {
     match service_status(&error) {
         Some(status) => status_item(status),
         None => ItemError::new(error),

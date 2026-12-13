@@ -40,7 +40,23 @@ const TRANSPORTS: &str = "the only transport code of opcua is tcp";
 /// channel tokens and repeat the handshake after known idle channel/session expiry.
 /// The next operation reconnects after transport loss using the configured backoff and
 /// repeats the full handshake; requests on the lost session are never replayed.
-/// Browse and native subscriptions remain planned.
+/// Browse returns a bounded hierarchy with typed variable metadata and access flags.
+/// [Reads](crate::Connection::read) of local scalar binary `ExtensionObject` values
+/// resolve `DataTypeDefinition` or a legacy binary dictionary on the same session.
+/// A [structure](crate::PlcValue::Struct) contains the ordered fields or, when
+/// no definition matches, the encoding ID in `typeId` and the raw bytes or `Null`
+/// in `body`. [Writes](crate::Connection::write) of scalar structures require
+/// a resolved definition and a whole `Value` address without a type suffix.
+/// The driver checks the named fields against metadata without reading the
+/// current value. An opaque body cannot bypass field validation.
+///
+/// Native subscriptions deliver [changes](crate::SubscriptionKind::ChangeOfState),
+/// [cyclic reports](crate::SubscriptionKind::Cyclic) of the latest samples or
+/// [events](crate::SubscriptionKind::Event) with ordered fields. They share one
+/// Publish request per session. [Receiving](crate::Subscription::recv)
+/// drives delivery and token renewal. Inspect [refusals](crate::Subscription::refused)
+/// for rejected tags and [await cleanup](crate::Subscription::unsubscribe_and_wait)
+/// to confirm deletion. A disconnect ends the stream. Subscribe again to resume.
 ///
 /// The whole attempt uses `handshake-timeout-ms` (60000 by default), and close uses
 /// `request-timeout-ms` (30000). `session-timeout-ms` requests 120000 by default; the

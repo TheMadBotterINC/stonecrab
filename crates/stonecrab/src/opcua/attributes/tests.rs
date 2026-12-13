@@ -1,6 +1,10 @@
 use super::*;
 use crate::opcua::codec::{StatusCode, Variant};
 
+fn decode(values: Vec<DataValue>) -> Result<Attributes> {
+    super::decode(values, Operation::Write)
+}
+
 fn data(value: VariantValue) -> DataValue {
     DataValue {
         value: Some(Variant {
@@ -92,5 +96,26 @@ fn opcua_only_absent_or_unsupported_metadata_permits_inference() {
             crate::opcua::read::classify(StatusCode(status))
         );
         assert!(std::error::Error::source(&error).is_some());
+    }
+}
+
+#[test]
+fn opcua_structure_attributes_retain_custom_identity_shape_and_access() {
+    let declared = NodeId {
+        namespace: 3,
+        identifier: Identifier::String(UaString::new("Reading")),
+    };
+    let mut values = fields();
+    *values.first_mut().unwrap() = scalar(Scalar::NodeId(declared.clone()));
+    let (actual, attributes) = structure(values).unwrap();
+    assert_eq!(actual, declared);
+    assert_eq!(attributes.rank, Some(-1));
+    assert_eq!(attributes.access, Some(3));
+    assert!(attributes.data_type.is_none());
+    for values in [fields(), vec![DataValue::default(); WIDTH]] {
+        assert_eq!(
+            structure(values).unwrap_err().kind(),
+            ErrorKind::Unsupported(Operation::Write)
+        );
     }
 }

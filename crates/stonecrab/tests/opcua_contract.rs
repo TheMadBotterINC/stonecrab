@@ -17,11 +17,17 @@ mod tests {
     use super::responder::Device;
     use std::io::Write;
     use std::sync::Arc;
-    use stonecrab::PlcValue;
-    use stonecrab::opcua::OpcuaDriver;
+    use std::time::Duration;
+    use stonecrab::opcua::{OpcuaAddress, OpcuaDriver};
     use stonecrab::testkit::{
         CaseOutcome, ContractFixture, ContractSuite, FakeClock, FakeTransportFactory,
-        FixtureAddress, Script, Step, block_on_with,
+        FakeTransportProbe, FixtureAddress, Script, Step, block_on_with,
+    };
+    use stonecrab::{
+        Clock, Connection, ConnectionState, Deadline, Driver, ErrorKind, FailureCategory,
+        LossCounters, Operation, PlcValue, QueuePolicy, ReadRequest, SubscribeOptions,
+        SubscribeRequest, SubscribeRequestBuilder, Subscription, SubscriptionKind,
+        SubscriptionMode, Tag, TagId,
     };
 
     #[test]
@@ -59,6 +65,7 @@ mod tests {
             },
             move || count.reads(),
         )
+        .with_browsable("ns=2;i=42")
         .with_writable("ns=2;i=42;DINT", PlcValue::I32(1))
         .with_inject_unknown_after_transmit(move || unknown.unknown_after_transmit())
         .with_inject_timeout(move || timeout.timeout())
@@ -82,18 +89,19 @@ mod tests {
                 skipped.push((case.name, reason.as_str()));
             }
         }
-        assert_eq!(report.passed(), 25, "{report}");
+        assert_eq!(report.passed(), 24, "{report}");
         let expected = [
             "an unsupported write performs no I/O",
             "a supported ping answers and changes no state",
             "a ping to a silent device yields Timeout",
+            "an unsupported subscribe performs no I/O and changes no state",
             "a cyclic subscription delivers one event per tick and discloses its interval",
             "a change-of-state subscription delivers a first value and then only changes",
             "a polling driver refuses an event subscription with no I/O",
             "unsubscribing stops the polling reads",
             "closing the connection ends its subscriptions after the queued events",
             "a stalled polling read skips the ticks that came due and never bursts",
-            "a browse correlates queries and respects the node bound",
+            "an unsupported browse performs no I/O and changes no state",
         ];
         assert_eq!(
             skipped.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
@@ -105,11 +113,17 @@ mod tests {
             ContractSuite::cases().len()
         );
         assert!(skipped.iter().all(|(_, why)| !why.is_empty()), "{report}");
+        assert_eq!(
+            skipped
+                .iter()
+                .filter(|(_, why)| *why == "this case requires a polling subscription")
+                .count(),
+            6,
+            "{report}"
+        );
     }
 
-    #[test]
-    fn opcua_public_reconnect_preserves_the_contract_after_a_lost_read() {
-        use stonecrab::{ConnectionState, Driver, ErrorKind, ReadRequest, Tag, TagId};
+    fn native_connection() -> (FakeClock, FakeTransportFactory, Device, Box<dyn Connection>) {
         let clock = FakeClock::default();
         let factory = FakeTransportFactory::new(clock.clone());
         let device = Device::default();
@@ -128,17 +142,270 @@ mod tests {
             ),
         )
         .unwrap();
+        assert_eq!(driver.capabilities().subscribe, SubscriptionMode::Native);
+        assert_eq!(
+            connection.capabilities().subscribe,
+            SubscriptionMode::Native
+        );
+        (clock, factory, device, connection)
+    }
+
+    fn tag(name: &str, address: &str) -> Tag {
+        Tag::new(
+            TagId::new(name).unwrap(),
+            Arc::new(OpcuaAddress::parse(address).unwrap()),
+        )
+    }
+
+    fn monitoring(connection: &dyn Connection, kind: SubscriptionKind) -> SubscribeRequestBuilder {
+        SubscribeRequest::builder(connection.limits(), kind, QueuePolicy::Backpressure)
+            .tag(tag("missing", "ns=2;i=65535;DINT"))
+            .tag(tag("value", "ns=2;i=42;DINT"))
+    }
+
+    fn services(factory: &FakeTransportFactory) -> Vec<u16> {
+        factory
+            .probes()
+            .iter()
+            .flat_map(FakeTransportProbe::sent)
+            .filter(|frame| frame.starts_with(b"MSG"))
+            .map(|frame| u16::from_le_bytes(frame.get(26..28).unwrap().try_into().unwrap()))
+            .collect()
+    }
+
+    fn receive_value(clock: &FakeClock, stream: &mut Subscription) {
+        let item = block_on_with(clock, stream.recv()).unwrap().unwrap();
+        assert_eq!(item.tag().as_str(), "value");
+        assert_eq!(item.status().unwrap().code(), 0);
+        assert_eq!(item.outcome().as_ref().unwrap(), &PlcValue::I32(42));
+    }
+
+    #[test]
+    // covers: OPCUA-SUB-STOP, OPCUA-QUIRK-ITEM-LOG-ONLY, OPCUA-DIV-ITEM-FAILURE
+    fn opcua_public_change_of_state_reports_refusals_and_awaits_deletion() {
+        let (clock, factory, device, connection) = native_connection();
+        let request = monitoring(&*connection, SubscriptionKind::ChangeOfState)
+            .deadline(Deadline::after(clock.now(), Duration::from_secs(1)).unwrap())
+            .build()
+            .unwrap();
+        let mut stream = block_on_with(&clock, connection.subscribe(request)).unwrap();
+        assert_eq!(stream.mode(), SubscriptionMode::Native);
+        assert_eq!(stream.interval(), None);
+        assert_eq!(stream.refused().len(), 1);
+        let refused = stream
+            .refused()
+            .get(&TagId::new("missing").unwrap())
+            .unwrap();
+        assert_eq!(refused.kind(), ErrorKind::NotFound);
+        assert_eq!(refused.status().unwrap().code(), 0x8034_0000);
+        assert_eq!(services(&factory), [461, 467, 787, 751]);
+        receive_value(&clock, &mut stream);
+        assert_eq!(
+            block_on_with(&clock, stream.unsubscribe_and_wait()).unwrap(),
+            LossCounters::default()
+        );
+        assert_eq!(services(&factory), [461, 467, 787, 751, 826, 847]);
+        assert_eq!(device.reads(), 0);
+        block_on_with(&clock, connection.close()).unwrap();
+    }
+
+    #[test]
+    // covers: OPCUA-OP-SUBSCRIBE-CYCLIC, OPCUA-SUB-CYCLIC-EMIT, OPCUA-DIV-NO-BACKGROUND-TASKS
+    fn opcua_public_cyclic_repeats_the_only_sample_on_each_caller_driven_tick() {
+        let (clock, factory, device, connection) = native_connection();
+        let interval = Duration::from_millis(100);
+        let request = monitoring(&*connection, SubscriptionKind::Cyclic(interval))
+            .build()
+            .unwrap();
+        let mut stream = block_on_with(&clock, connection.subscribe(request)).unwrap();
+        assert_eq!(stream.mode(), SubscriptionMode::Native);
+        assert_eq!(stream.interval(), None);
+        assert_eq!(stream.refused().len(), 1);
+        assert_eq!(services(&factory), [461, 467, 787, 751]);
+        for _ in 0..4 {
+            let before = clock.now();
+            receive_value(&clock, &mut stream);
+            assert_eq!(clock.now().duration_since(before), interval);
+        }
+        assert_eq!(device.reads(), 0);
+        assert_eq!(
+            block_on_with(&clock, stream.unsubscribe_and_wait()).unwrap(),
+            LossCounters::default()
+        );
+        assert_eq!(services(&factory).last(), Some(&847));
+        block_on_with(&clock, connection.close()).unwrap();
+    }
+
+    fn event_request(
+        connection: &dyn Connection,
+        address: &str,
+        names: &[&str],
+    ) -> SubscribeRequest {
+        let mut options = SubscribeOptions::default();
+        for name in names {
+            options = options.with_event_field(name).unwrap();
+        }
+        SubscribeRequest::builder(
+            connection.limits(),
+            SubscriptionKind::Event,
+            QueuePolicy::Backpressure,
+        )
+        .tag_with_options(tag("alarm", address), options)
+        .build()
+        .unwrap()
+    }
+
+    #[test]
+    // covers: OPCUA-OP-SUBSCRIBE-EVENT, OPCUA-SUB-EVENT-MAPPING, OPCUA-DIV-EVENT-OVERWRITE
+    fn opcua_public_event_preserves_selection_order_and_each_event_in_one_publish() {
+        let names = ["SourceName", "Severity"];
+        for (address, options, expected) in [
+            ("ns=2;i=100", names.as_slice(), names),
+            (
+                "ns=2;i=100|Severity=1,SourceName=1",
+                &[][..],
+                ["Severity", "SourceName"],
+            ),
+            (
+                "ns=2;i=100|SourceName=1,Severity=1",
+                names.as_slice(),
+                names,
+            ),
+        ] {
+            let (clock, factory, device, connection) = native_connection();
+            let request = event_request(&*connection, address, options);
+            let mut stream = block_on_with(&clock, connection.subscribe(request)).unwrap();
+            assert_eq!(stream.mode(), SubscriptionMode::Native);
+            assert!(stream.refused().is_empty());
+            for severity in 1..=4 {
+                let item = block_on_with(&clock, stream.recv()).unwrap().unwrap();
+                assert_eq!(item.tag().as_str(), "alarm");
+                assert!(item.status().is_none());
+                if severity == 3 {
+                    let error = item.outcome().as_ref().unwrap_err();
+                    assert_eq!(error.kind(), ErrorKind::MalformedData);
+                    assert!(error.status().is_none());
+                    continue;
+                }
+                let PlcValue::Struct(event) = item.outcome().as_ref().unwrap() else {
+                    panic!("expected an ordered event structure")
+                };
+                let fields = event
+                    .fields()
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(fields, expected);
+                assert_eq!(event.get("Severity"), Some(&PlcValue::U16(severity)));
+                assert_eq!(
+                    event.get("SourceName"),
+                    Some(&PlcValue::String("line-a".to_owned()))
+                );
+            }
+            assert!(stream.end_reason().is_none());
+            assert_eq!(
+                block_on_with(&clock, stream.unsubscribe_and_wait()).unwrap(),
+                LossCounters::default()
+            );
+            assert_eq!(services(&factory), [461, 467, 787, 751, 826, 847]);
+            assert_eq!(device.reads(), 0);
+            block_on_with(&clock, connection.close()).unwrap();
+        }
+    }
+
+    #[test]
+    fn opcua_public_invalid_event_selections_or_expired_subscriptions_perform_no_io() {
+        let (clock, factory, _, connection) = native_connection();
+        let sent = || {
+            factory
+                .probes()
+                .iter()
+                .map(FakeTransportProbe::sent)
+                .collect::<Vec<_>>()
+        };
+        let before = sent();
+        for request in [
+            event_request(&*connection, "ns=2;i=100", &[]),
+            event_request(&*connection, "ns=2;s=source[1..2]|Severity=1", &[]),
+            event_request(
+                &*connection,
+                "ns=2;i=100|Severity=1,SourceName=1",
+                &["SourceName", "Severity"],
+            ),
+        ] {
+            let error = block_on_with(&clock, connection.subscribe(request)).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+            assert_eq!(error.diagnostics().operation, Some(Operation::Subscribe));
+            assert_eq!(
+                error.diagnostics().category,
+                Some(FailureCategory::Validation)
+            );
+            assert_eq!(connection.state(), ConnectionState::Connected);
+            assert_eq!(sent(), before);
+        }
+        let expired = monitoring(&*connection, SubscriptionKind::ChangeOfState)
+            .deadline(Deadline::at(clock.now()))
+            .build()
+            .unwrap();
+        let error = block_on_with(&clock, connection.subscribe(expired)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Timeout);
+        assert_eq!(sent(), before);
+        block_on_with(&clock, connection.close()).unwrap();
+    }
+
+    #[test]
+    // covers: OPCUA-OP-RECONNECT, OPCUA-DIV-RECONNECT
+    fn opcua_public_lost_publish_ends_the_stream_and_a_new_subscription_reconnects() {
+        let (clock, factory, device, connection) = native_connection();
+        let subscribe = || {
+            let request = monitoring(&*connection, SubscriptionKind::ChangeOfState)
+                .build()
+                .unwrap();
+            block_on_with(&clock, connection.subscribe(request)).unwrap()
+        };
+        let mut old = subscribe();
+        let watch = connection.watch_state();
+        device.disconnect();
+        assert!(block_on_with(&clock, old.recv()).unwrap().is_none());
+        assert_eq!(old.end_reason(), Some(ErrorKind::Disconnected));
+        assert!(matches!(
+            watch.current(),
+            ConnectionState::Reconnecting { attempt: 1, .. }
+        ));
+        assert_eq!(watch.current(), connection.state());
+        assert_eq!(factory.opens().len(), 1);
+        let mut fresh = subscribe();
+        assert_eq!(factory.opens().len(), 2);
+        receive_value(&clock, &mut fresh);
+        drop(fresh);
+        assert_eq!(services(&factory).last(), Some(&826));
+        let read = ReadRequest::builder(connection.limits())
+            .tag(tag("read", "ns=2;i=42"))
+            .build()
+            .unwrap();
+        let response = block_on_with(&clock, connection.read(read)).unwrap();
+        assert_eq!(response.iter_ok().count(), 1);
+        assert!(services(&factory).ends_with(&[847, 631]));
+        block_on_with(&clock, connection.close()).unwrap();
+    }
+
+    #[test]
+    fn opcua_public_reconnect_preserves_the_contract_after_a_lost_read() {
+        let (clock, factory, device, connection) = native_connection();
         let request = || {
             ReadRequest::builder(connection.limits())
-                .tag(Tag::new(
-                    TagId::new("value").unwrap(),
-                    driver
-                        .parse_address("ns=2;i=42", &stonecrab::AddressOptions::default())
-                        .unwrap(),
-                ))
+                .tag(tag("value", "ns=2;i=42"))
                 .build()
                 .unwrap()
         };
+        let subscribe = || {
+            let request = monitoring(&*connection, SubscriptionKind::ChangeOfState)
+                .build()
+                .unwrap();
+            block_on_with(&clock, connection.subscribe(request)).unwrap()
+        };
+        let mut old = subscribe();
+        receive_value(&clock, &mut old);
         device.disconnect();
         assert_eq!(
             block_on_with(&clock, connection.read(request()))
@@ -151,6 +418,8 @@ mod tests {
             ConnectionState::Reconnecting { attempt: 1, .. }
         ));
         assert_eq!(factory.opens().len(), 1);
+        assert!(block_on_with(&clock, old.recv()).unwrap().is_none());
+        assert_eq!(old.end_reason(), Some(ErrorKind::Disconnected));
         assert_eq!(
             block_on_with(&clock, connection.read(request()))
                 .unwrap()
@@ -160,6 +429,15 @@ mod tests {
         );
         assert_eq!(factory.opens().len(), 2);
         assert_eq!(connection.state(), ConnectionState::Connected);
+        assert!(block_on_with(&clock, old.recv()).unwrap().is_none());
+        assert_eq!(
+            services(&factory).iter().filter(|&&id| id == 787).count(),
+            1
+        );
+        let mut fresh = subscribe();
+        receive_value(&clock, &mut fresh);
         block_on_with(&clock, connection.close()).unwrap();
+        assert!(block_on_with(&clock, fresh.recv()).unwrap().is_none());
+        assert_eq!(fresh.end_reason(), None);
     }
 }

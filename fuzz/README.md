@@ -47,11 +47,26 @@ are tracked in git, never ignored.
 
 
 `fuzz_opcua_service` drives the S88 generated known-service dispatcher through the
-hand-written external codecs. The first four bytes select the signed encoding id;
-remaining bytes are a service body. Twenty-two first-party service seeds plus disabled,
+hand-written external codecs. The first four bytes select the signed encoding id.
+The remaining bytes are a service body. First-party service seeds plus disabled,
 unknown and oversized-array cases exercise canonical rewrite stability, counts and
-shared depth bounds. Provenance and positive/negative body hex fixtures are retained
-under `fixtures/opcua/services/`; no upstream captured test suite is copied here.
+shared depth bounds. See `fixtures/opcua/services/` for the positive and negative
+body hex fixtures and their provenance.
+
+
+`fuzz_opcua_structure` (S119 and S120) reads a little-endian `u32` metadata length, that
+many metadata bytes, then one binary structure body. XML selects the `Reading`
+type in a legacy `BinarySchema` dictionary. Other metadata is a binary
+`StructureDefinition` body (encoding id 101). The raw body must fit the 16 MiB
+binary `ByteString` limit. Larger inputs must return `ResourceLimit` without
+consuming any nodes. For each successful decode the target
+counts the returned nodes, checks the exact budget charge and tries again with
+one node too few and with a trailing byte. Every refusal must leave the budget
+unchanged. The target re-encodes accepted values at the exact byte limit,
+checks that one byte less fails for nonempty bodies and requires stable bytes
+after a second decode and encode. Sixteen synthetic seeds cover scalar types, optional fields, arrays,
+invalid masks and lengths, truncated data, duplicate XML fields and a forbidden
+DTD. The binary optional-field seeds use `fixtures/opcua/services/StructureDefinition.hex`.
 
 
 `fuzz_opcua_chunk_reassembly` (S94) reads three byte/count settings bytes followed by

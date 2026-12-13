@@ -1,8 +1,8 @@
 //! Polling subscriptions: the producer that a driver without a native subscription hands
 //! its [`Subscription`] (ADR-0020, addendum S55).
 //!
-//! A driver makes a [`Plan`] from the request before any I/O: an event subscription is
-//! refused, and the read every tick performs is built against the connection's own limits
+//! A driver makes a [`Plan`] from the request before any I/O. A plan refuses event
+//! subscriptions and native parameters. It builds the read against the connection's own limits
 //! so the driver can check its addresses. [`Plan::start`] makes the bounded queue and the
 //! producer, which the subscription drives from `recv` (no task is spawned: the core has no
 //! executor, `CODING_STANDARDS` 8.1). Each tick reads every tag through the driver's own
@@ -98,8 +98,8 @@ impl Plan {
     /// outcome and then each change.
     ///
     /// # Errors
-    /// [`ErrorKind::Unsupported`] for [`Operation::Subscribe`] when the request is an event
-    /// subscription, which only a device can raise, or a change-of-state subscription on a
+    /// [`ErrorKind::Unsupported`] for [`Operation::Subscribe`] when the request has native
+    /// parameters, is an event subscription, or is a change-of-state subscription on a
     /// clock whose sleeps resolve at once (the simulator's `RealtimeClock`): with no change
     /// to deliver, its producer would read again at every poll and wake itself without end.
     /// Then what [`ReadRequestBuilder::build`] refuses for the tags under `limits`.
@@ -108,6 +108,12 @@ impl Plan {
         limits: ResourceLimits,
         clock: &dyn Clock,
     ) -> Result<Self> {
+        if request.has_native_options() {
+            return Err(PlcError::new(
+                ErrorKind::Unsupported(Operation::Subscribe),
+                "polling cannot honor native monitoring parameters",
+            ));
+        }
         let (interval, changes_only) = match request.kind() {
             SubscriptionKind::Cyclic(interval) => (interval, false),
             SubscriptionKind::ChangeOfState => (CHANGE_OF_STATE_INTERVAL, true),
@@ -235,23 +241,6 @@ struct Producer<L> {
     read: ReadPath<L>,
 }
 
-/// Return `Pending` once, waking the task, so that whoever polls gets control back. Only
-/// for a poller that ran a whole tick without ever giving it back; a `Pending` that waits
-/// on nothing would also make the testkit's executor jump the fake clock ahead.
-async fn yield_now() {
-    let mut yielded = false;
-    poll_fn(|cx| {
-        if yielded {
-            Poll::Ready(())
-        } else {
-            yielded = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
-    .await;
-}
-
 impl<L: Send + Sync> Producer<L> {
     /// Sample at every tick until the connection ends.
     ///
@@ -320,7 +309,7 @@ impl<L: Send + Sync> Producer<L> {
             };
             due = next;
             if !self.suspended.swap(false, Ordering::Relaxed) {
-                yield_now().await;
+                crate::future::yield_now().await;
             }
         }
         Ok(())
@@ -624,6 +613,24 @@ mod tests {
             refused.map(|error| error.kind()),
             Some(ErrorKind::Unsupported(Operation::Subscribe)),
             "an event subscription cannot be polled"
+        );
+        let native = SubscribeRequest::builder(
+            limits,
+            SubscriptionKind::ChangeOfState,
+            QueuePolicy::Backpressure,
+        )
+        .tag_with_options(
+            tag.clone(),
+            crate::SubscribeOptions::default().with_server_queue_size(8),
+        )
+        .build()
+        .expect("native request");
+        assert_eq!(
+            Plan::new(&native, limits, &clock)
+                .err()
+                .map(|error| error.kind()),
+            Some(ErrorKind::Unsupported(Operation::Subscribe)),
+            "a device queue cannot be emulated by changing a polling interval"
         );
         let wide = ResourceLimits::builder()
             .max_items_per_request(2)

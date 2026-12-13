@@ -35,8 +35,8 @@ use crate::sensors::{MeasurementDef, SensorProfile, StatusField, ValidationStatu
 pub enum Quality {
     /// The value was read, scaled and passed every rule.
     Good,
-    /// The value is usable with care: outside its plausible range, a status field in
-    /// `uncertain_when` is set, or a value rule gives `Uncertain`.
+    /// The value is usable with care. It is outside its plausible range, a status field in
+    /// `uncertain_when` is set, or a value rule or OPC UA status gives `Uncertain`.
     Uncertain,
     /// The value must not be used: the read failed, scaling failed, a status field in
     /// `bad_when` is set, or a value rule gives `Bad`.
@@ -193,6 +193,9 @@ impl SensorProfile {
     /// **Quality.** Each applicable rule gives a quality and the worst wins, in the order
     /// `Bad` over `Uncertain` over `Unknown` over `Good`:
     /// - an item error, or a value that cannot be scaled: `Bad`;
+    /// - the OPC UA status severity of the value or a successfully read, mapped status
+    ///   field. An `Uncertain` status cannot yield `Good`, even when scaling succeeds.
+    ///   The measurement retains the value item's original status;
     /// - the scaled value outside `range` (`min..=max`, inclusive, compared as `f64`):
     ///   `Uncertain`. A range violation cannot be `Bad` by itself; a value rule can make the
     ///   values a device reports for a fault `Bad`;
@@ -306,6 +309,7 @@ fn measure(
         let rule = value_rule(definition, unscaled);
         measurement.quality = measurement.value.as_ref().map_or(Quality::Bad, |scaled| {
             range_quality(definition, scaled)
+                .worse(protocol_quality(item.status()))
                 .worse(status_quality(definition, response))
                 .worse(rule.map_or(Quality::Good, |rule| rule.quality))
         });
@@ -314,6 +318,19 @@ fn measure(
             .and_then(|rule| rule.reason.clone());
     }
     Some(measurement)
+}
+
+/// OPC UA encodes severity in the top two bits. The driver preserves usable
+/// Uncertain values. Other protocols' status codes have independent meanings.
+fn protocol_quality(status: Option<&ProtocolStatus>) -> Quality {
+    let Some(status) = status.filter(|status| status.protocol() == "opcua") else {
+        return Quality::Good;
+    };
+    match status.code() >> 30 {
+        0 => Quality::Good,
+        1 => Quality::Uncertain,
+        _ => Quality::Bad,
+    }
 }
 
 /// The first value rule that lists the unscaled value, if any.
@@ -355,22 +372,24 @@ fn status_quality(definition: &MeasurementDef, response: &ReadResponse) -> Quali
                 return worst;
             };
             worst.worse(match status_state(definition, field, response) {
-                Some(true) => if_set,
-                Some(false) => Quality::Good,
+                Some((true, quality)) => if_set.worse(quality),
+                Some((false, quality)) => quality,
                 None => Quality::Unknown,
             })
         })
 }
 
-/// Whether a status field is set (after `invert`), or `None` when it cannot be read.
+/// The status bit after `invert` and its read quality, or `None` when unreadable.
 fn status_state(
     definition: &MeasurementDef,
     field: &StatusField,
     response: &ReadResponse,
-) -> Option<bool> {
+) -> Option<(bool, Quality)> {
     let id = definition.status_tag_id(field).ok()?;
-    let value = response.get(&id)?.outcome().as_ref().ok()?;
-    Some(status_bit(value, field.bit)? != field.invert)
+    let item = response.get(&id)?;
+    let value = item.outcome().as_ref().ok()?;
+    let set = status_bit(value, field.bit)? != field.invert;
+    Some((set, protocol_quality(item.status())))
 }
 
 #[cfg(test)]

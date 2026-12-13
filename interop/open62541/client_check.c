@@ -25,6 +25,7 @@
  *     --read STRING        the string node id in namespace 1, default counter; the value is
  *                          printed in open62541's own text form
  *     --write-int32 N      write N, as an Int32, to the node before reading it back
+ *     --write-back         read the current value and write it back unchanged
  *     --session-timeout MS the requested session timeout, default 10000
  *     --hold-ms MS         wait this long (the client does not run, so it neither renews nor
  *                          pings) between the connect and the read
@@ -82,7 +83,7 @@ static int
 usage(void) {
     fprintf(stderr, "usage: client_check URL POLICY MODE [--cert F --key F] [--app-uri URI] "
                     "[--trust F] [--user NAME --password-file F | --x509 CERT KEY] [--read ID] "
-                    "[--write-int32 N] [--session-timeout MS] [--hold-ms MS] [--probe-transfer] [--probe-events SEC] [--probe-endpoints]\n");
+                    "[--write-int32 N | --write-back] [--session-timeout MS] [--hold-ms MS] [--probe-transfer] [--probe-events SEC] [--probe-endpoints]\n");
     return 2;
 }
 
@@ -333,7 +334,7 @@ main(int argc, char **argv) {
                  NULL, NULL, NULL, NULL, 10000};
     const char *node = "counter";
     long hold_ms = 0;
-    int transfer = 0, event_seconds = 0, write_set = 0, endpoints = 0;
+    int transfer = 0, event_seconds = 0, write_set = 0, write_back = 0, endpoints = 0;
     UA_Int32 write_value = 0;
     /* The URIs of the two newer policies carry underscores; accept the short names too. */
     if(!strcmp(o.policy, "Aes128Sha256RsaOaep")) o.policy = "Aes128_Sha256_RsaOaep";
@@ -351,12 +352,15 @@ main(int argc, char **argv) {
         else if(!strcmp(argv[i], "--read") && i + 1 < argc) node = argv[++i];
         else if(!strcmp(argv[i], "--session-timeout") && i + 1 < argc) o.session_timeout = (UA_UInt32)atoi(argv[++i]);
         else if(!strcmp(argv[i], "--write-int32") && i + 1 < argc) { write_set = 1; write_value = atoi(argv[++i]); }
+        else if(!strcmp(argv[i], "--write-back")) write_back = 1;
         else if(!strcmp(argv[i], "--hold-ms") && i + 1 < argc) hold_ms = atol(argv[++i]);
         else if(!strcmp(argv[i], "--probe-transfer")) transfer = 1;
         else if(!strcmp(argv[i], "--probe-endpoints")) endpoints = 1;
         else if(!strcmp(argv[i], "--probe-events") && i + 1 < argc) event_seconds = atoi(argv[++i]);
         else return usage();
     }
+    if(write_set && write_back)
+        return usage();
     if(transfer)
         return probe_transfer(&o);
     if(event_seconds > 0)
@@ -378,7 +382,16 @@ main(int argc, char **argv) {
     UA_Variant value;
     UA_Variant_init(&value);
     UA_NodeId id = UA_NODEID_STRING_ALLOC(1, node);
-    if(write_set) {
+    if(write_back) {
+        /* Preserve the server's encoded ExtensionObject without installing a
+         * matching custom data type in the client. */
+        rv = UA_Client_readValueAttribute(client, id, &value);
+        if(rv == UA_STATUSCODE_GOOD) {
+            rv = UA_Client_writeValueAttribute(client, id, &value);
+            printf("write: %s\n", UA_StatusCode_name(rv));
+        }
+        UA_Variant_clear(&value);
+    } else if(write_set) {
         UA_Variant_setScalar(&value, &write_value, &UA_TYPES[UA_TYPES_INT32]);
         rv = UA_Client_writeValueAttribute(client, id, &value);
         printf("write: %s\n", UA_StatusCode_name(rv));

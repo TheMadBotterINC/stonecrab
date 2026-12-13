@@ -1,4 +1,4 @@
-//! Read request assembly and value/status mapping, without I/O.
+//! Read request assembly, Session-bound type resolution and value/status mapping.
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-READ-REQUEST
 //! # Compatibility: docs/parity/opcua.md#OPCUA-READ-ATTRIBUTE-ID
@@ -28,7 +28,8 @@ use crate::{
     Result, Tag, TagId,
 };
 
-pub(super) fn response(
+pub(super) async fn response(
+    resolver: super::structure::Resolver<'_>,
     request: &ReadRequest,
     reply: Service,
     started: Instant,
@@ -55,16 +56,52 @@ pub(super) fn response(
             "OPC UA Read result count differs from the tag count",
         ));
     }
-    let mut response = ReadResponse::builder(request, started, sampled);
+    let mut items = Vec::with_capacity(results.len());
     let mut budget = crate::opcua::value::MAX_VALUE_NODES;
     for (tag, data) in request.items().iter().zip(results) {
-        response = response.item(item(
-            tag.id().clone(),
-            data,
-            sampled,
-            address(tag)?.data_type(),
-            &mut budget,
-        ));
+        let target = address(tag)?.data_type();
+        let result = if let Some((encoding, bytes)) = super::structure::binary(&data) {
+            let variable = node(tag)?.node_id;
+            let mut remaining = budget;
+            let outcome = resolver
+                .read(&variable, encoding, bytes, &mut remaining)
+                .await;
+            match outcome {
+                Err(error)
+                    if resolver.session.lane.is_failed()
+                        || matches!(
+                            error.kind(),
+                            ErrorKind::Timeout
+                                | ErrorKind::Cancelled
+                                | ErrorKind::Disconnected
+                                | ErrorKind::Backpressure
+                        ) =>
+                {
+                    return Err(error);
+                }
+                outcome => {
+                    let outcome = outcome
+                        .and_then(|value| super::value::temporal(value, target))
+                        .inspect(|_| budget = remaining);
+                    with_metadata(Operation::Read, tag.id().clone(), &data, sampled, outcome)
+                }
+            }
+        } else {
+            item(
+                Operation::Read,
+                tag.id().clone(),
+                data,
+                sampled,
+                target,
+                &mut budget,
+            )
+        };
+        items.push(result);
+    }
+    // Data is sampled at receipt. Completion includes any metadata lookups.
+    let mut response = ReadResponse::builder(request, started, resolver.session.clock.now());
+    for item in items {
+        response = response.item(item);
     }
     response.build()
 }
@@ -140,9 +177,10 @@ pub(super) fn address(tag: &Tag) -> Result<&OpcuaAddress> {
     })
 }
 
-fn item(
+pub(super) fn item(
+    operation: Operation,
     tag: TagId,
-    data: DataValue,
+    mut data: DataValue,
     sampled: Instant,
     target: OpcuaDataType,
     budget: &mut usize,
@@ -155,11 +193,22 @@ fn item(
                 Err(PlcError::new(classify(status), source.to_string()).with_source(source))
             }
         } else {
-            crate::opcua::value::decode(data.value.unwrap_or_default(), target, budget)
+            crate::opcua::value::decode(data.value.take().unwrap_or_default(), target, budget)
         };
+    with_metadata(operation, tag, &data, sampled, outcome)
+}
+
+fn with_metadata(
+    operation: Operation,
+    tag: TagId,
+    data: &DataValue,
+    sampled: Instant,
+    outcome: Result<crate::PlcValue>,
+) -> ReadItem {
+    let status = data.status.unwrap_or_default();
     let outcome = outcome.map_err(|error| {
         ItemError::new(error.with_diagnostics(crate::Diagnostics {
-            operation: Some(Operation::Read),
+            operation: Some(operation),
             connection_state: Some(crate::ConnectionState::Connected),
             category: Some(crate::FailureCategory::Protocol),
             ..crate::Diagnostics::default()

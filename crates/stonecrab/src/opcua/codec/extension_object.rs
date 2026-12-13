@@ -147,6 +147,14 @@ fn binary_body(
     let Ok(id) = i32::try_from(id) else {
         return Ok(ExtensionBody::Raw(bytes));
     };
+    // The pinned PLC4X mspec uses switch keys 101 and 103 for these
+    // layouts. OPC Foundation NodeIds.csv assigns different DefaultBinary
+    // ids. Translate solely for dispatch, retaining the envelope verbatim.
+    let id = match id {
+        122 => 101,   // StructureDefinition
+        14844 => 103, // StructureField
+        id => id,
+    };
     let mut body = BoundedReader::new(bytes.as_bytes().unwrap_or_default());
     match ExtensionObjectDefinition::parse(&mut body, depth, id) {
         Ok(value) => {
@@ -342,13 +350,23 @@ mod tests {
                 );
             }
         }
-        for namespace in [0, 2] {
-            let id = ExpandedNodeId::local(NodeId::numeric(namespace, 101));
+        // EnumDefinition is disabled. StructureDefinition and StructureField
+        // in a custom namespace are unrelated to their standard encodings.
+        for (namespace, number) in [(0, 102), (2, 101), (2, 103)] {
+            let id = ExpandedNodeId::local(NodeId::numeric(namespace, number));
             let body = UaByteString::new(vec![1, 2, 3]);
             assert_eq!(
                 binary_body(&id, body.clone(), Depth::new()).unwrap(),
                 ExtensionBody::Raw(body)
             );
+        }
+        for number in [101, 103] {
+            let id = ExpandedNodeId::local(NodeId::numeric(0, number));
+            let body = UaByteString::new(vec![0, 0, 0]);
+            assert!(matches!(
+                binary_body(&id, body, Depth::new()),
+                Err(ParseError::Truncated { .. })
+            ));
         }
         let mut id = ExpandedNodeId::local(NodeId::numeric(0, 321));
         let body = UaByteString::new(vec![0; 4]);

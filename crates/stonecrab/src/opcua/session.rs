@@ -5,7 +5,7 @@
 //! # Compatibility: docs/parity/opcua.md#OPCUA-LIFE-CLOSE-SESSION
 //! # Compatibility: docs/parity/opcua.md#OPCUA-LIMIT-CLOSE-HINT
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::opcua::codec::{LocalizedText, NodeId, UaByteString, UaString};
@@ -21,11 +21,15 @@ use crate::opcua::service::status_error;
 use crate::{CancellationToken, Deadline, ErrorKind, PlcError, Result};
 
 pub(super) struct Session {
-    pub(super) lane: Lane,
+    pub(super) lane: Arc<Lane>,
+    pub(super) clock: Arc<dyn crate::Clock>,
+    pub(super) pump: super::pump::Hub,
+    pub(super) request_timeout: Duration,
     pub(super) authentication_token: NodeId,
     pub(super) revised_timeout: Duration,
     pub(super) selected_endpoint: String,
     pub(super) attributes: Mutex<Vec<(NodeId, crate::opcua::attributes::Attributes)>>,
+    pub(super) structures: super::structure::Cache,
     pub(super) continuations: crate::opcua::browse::Continuations,
 }
 
@@ -179,16 +183,21 @@ impl Session {
             )?;
         }
         Ok(Self {
-            lane,
+            clock: lane.clock(),
+            lane: Arc::new(lane),
+            pump: super::pump::Hub::default(),
+            request_timeout: options.request_timeout,
             authentication_token,
             revised_timeout,
             selected_endpoint,
             attributes: Mutex::new(Vec::new()),
+            structures: super::structure::Cache::default(),
             continuations: crate::opcua::browse::Continuations::default(),
         })
     }
 
     pub(super) async fn close(&self, deadline: Deadline, cancel: &CancellationToken) -> Result<()> {
+        self.end_subscriptions(None);
         let result = self
             .lane
             .exchange_until(

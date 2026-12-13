@@ -36,6 +36,10 @@ impl Lifetime {
         }
     }
 
+    pub(in crate::opcua) fn next_renewal(self) -> Option<Instant> {
+        self.issued.checked_add(self.renew)
+    }
+
     pub(in crate::opcua) fn due(self, now: Instant) -> bool {
         now.saturating_duration_since(self.issued) >= self.renew
     }
@@ -87,6 +91,10 @@ mod tests {
         let now = Instant::now();
         for (millis, expected) in [(1, 1), (2, 2), (3, 3), (4, 3), (u32::MAX, 3_221_225_472)] {
             let lifetime = Lifetime::new(millis, millis, 1, now);
+            assert_eq!(
+                lifetime.next_renewal(),
+                now.checked_add(Duration::from_millis(expected))
+            );
             assert!(!lifetime.due(now + Duration::from_millis(expected - 1)));
             assert!(lifetime.due(now + Duration::from_millis(expected)));
         }

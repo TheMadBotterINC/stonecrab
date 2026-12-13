@@ -1,0 +1,41 @@
+id = "conveyor"
+schema_version = 1
+validation = "synthetic"
+
+[connection]
+scheme = "modbus-rtu"
+address_convention = "plc4x"
+
+[provenance]
+source = "Stonecrab virtual factory, synthetic loopback data only"
+
+[[measurements]]
+name = "speed_mm_s"
+address = "holding-register:1:UINT"
+data_type = "UINT"
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:2:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "proximity"
+address = "holding-register:3:UINT"
+data_type = "UINT"
+unit = "1"
+range = { min = 0.0, max = 1.0 }
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:2:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "running"
+address = "holding-register:4:UINT"
+data_type = "UINT"
+unit = "1"
+range = { min = 0.0, max = 1.0 }
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:2:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }

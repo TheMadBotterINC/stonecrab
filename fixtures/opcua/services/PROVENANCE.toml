@@ -228,3 +228,161 @@ name = "BrowseNextResponse"
 encoding_id = 536
 valid = "BrowseNextResponse.hex"
 negative = "BrowseNextResponse-truncated.hex"
+
+[[vector]]
+name = "MonitoringParameters"
+encoding_id = 742
+valid = "MonitoringParameters.hex"
+negative = "MonitoringParameters-truncated.hex"
+
+[[vector]]
+name = "MonitoredItemCreateRequest"
+encoding_id = 745
+valid = "MonitoredItemCreateRequest.hex"
+negative = "MonitoredItemCreateRequest-truncated.hex"
+
+[[vector]]
+name = "MonitoredItemCreateResult"
+encoding_id = 748
+valid = "MonitoredItemCreateResult.hex"
+negative = "MonitoredItemCreateResult-truncated.hex"
+
+[[vector]]
+name = "CreateMonitoredItemsRequest"
+encoding_id = 751
+valid = "CreateMonitoredItemsRequest.hex"
+negative = "CreateMonitoredItemsRequest-truncated.hex"
+
+[[vector]]
+name = "CreateMonitoredItemsResponse"
+encoding_id = 754
+valid = "CreateMonitoredItemsResponse.hex"
+negative = "CreateMonitoredItemsResponse-truncated.hex"
+
+[[vector]]
+name = "CreateSubscriptionRequest"
+encoding_id = 787
+valid = "CreateSubscriptionRequest.hex"
+negative = "CreateSubscriptionRequest-truncated.hex"
+
+[[vector]]
+name = "CreateSubscriptionResponse"
+encoding_id = 790
+valid = "CreateSubscriptionResponse.hex"
+negative = "CreateSubscriptionResponse-truncated.hex"
+
+[[vector]]
+name = "NotificationMessage"
+encoding_id = 805
+valid = "NotificationMessage.hex"
+negative = "NotificationMessage-truncated.hex"
+
+[[vector]]
+name = "MonitoredItemNotification"
+encoding_id = 808
+valid = "MonitoredItemNotification.hex"
+negative = "MonitoredItemNotification-truncated.hex"
+
+[[vector]]
+name = "DataChangeNotification"
+encoding_id = 811
+valid = "DataChangeNotification.hex"
+negative = "DataChangeNotification-truncated.hex"
+
+[[vector]]
+name = "SubscriptionAcknowledgement"
+encoding_id = 823
+valid = "SubscriptionAcknowledgement.hex"
+negative = "SubscriptionAcknowledgement-truncated.hex"
+
+[[vector]]
+name = "PublishRequest"
+encoding_id = 826
+valid = "PublishRequest.hex"
+negative = "PublishRequest-truncated.hex"
+
+[[vector]]
+name = "PublishResponse"
+encoding_id = 829
+valid = "PublishResponse.hex"
+negative = "PublishResponse-truncated.hex"
+
+[[vector]]
+name = "StatusChangeNotification"
+encoding_id = 820
+valid = "StatusChangeNotification.hex"
+negative = "StatusChangeNotification-truncated.hex"
+
+[[vector]]
+name = "DeleteSubscriptionsRequest"
+encoding_id = 847
+valid = "DeleteSubscriptionsRequest.hex"
+negative = "DeleteSubscriptionsRequest-truncated.hex"
+
+[[vector]]
+name = "DeleteSubscriptionsResponse"
+encoding_id = 850
+valid = "DeleteSubscriptionsResponse.hex"
+negative = "DeleteSubscriptionsResponse-truncated.hex"
+
+[[vector]]
+name = "ContentFilterElement"
+encoding_id = 585
+valid = "ContentFilterElement.hex"
+negative = "ContentFilterElement-truncated.hex"
+
+[[vector]]
+name = "ContentFilter"
+encoding_id = 588
+valid = "ContentFilter.hex"
+negative = "ContentFilter-truncated.hex"
+
+[[vector]]
+name = "ElementOperand"
+encoding_id = 594
+valid = "ElementOperand.hex"
+negative = "ElementOperand-truncated.hex"
+
+[[vector]]
+name = "LiteralOperand"
+encoding_id = 597
+valid = "LiteralOperand.hex"
+negative = "LiteralOperand-truncated.hex"
+
+[[vector]]
+name = "SimpleAttributeOperand"
+encoding_id = 603
+valid = "SimpleAttributeOperand.hex"
+negative = "SimpleAttributeOperand-truncated.hex"
+
+[[vector]]
+name = "EventFilter"
+encoding_id = 727
+valid = "EventFilter.hex"
+negative = "EventFilter-truncated.hex"
+
+[[vector]]
+name = "EventNotificationList"
+encoding_id = 916
+valid = "EventNotificationList.hex"
+negative = "EventNotificationList-truncated.hex"
+
+[[vector]]
+name = "EventFieldList"
+encoding_id = 919
+valid = "EventFieldList.hex"
+negative = "EventFieldList-truncated.hex"
+
+[[vector]]
+name = "StructureDefinition"
+# PLC4X body switch key used in the fuzz corpus. Standard wire id is 122.
+encoding_id = 101
+valid = "StructureDefinition.hex"
+negative = "StructureDefinition-truncated.hex"
+
+[[vector]]
+name = "StructureField"
+# PLC4X body switch key used in the fuzz corpus. Standard wire id is 14844.
+encoding_id = 103
+valid = "StructureField.hex"
+negative = "StructureField-truncated.hex"

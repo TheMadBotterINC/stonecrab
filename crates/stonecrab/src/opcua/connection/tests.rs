@@ -21,35 +21,77 @@ async fn opcua_interop_browse_walks_the_test_namespace() {
     let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
     let driver = OpcuaDriver::new();
     let config = driver.parse_config(&uri).unwrap();
-    let clock = Arc::new(crate::transport::SystemClock);
-    let session = driver
-        .open_session(
-            &config,
-            Deadline::after(clock.now(), Duration::from_secs(30)).unwrap(),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    let connection = OpcuaConnection::new(session, driver, config, clock);
+    let connection = driver.connect(config).await.unwrap();
+    assert!(driver.capabilities().browse && connection.capabilities().browse);
     let request = crate::BrowseRequest::builder(connection.limits())
         .query(TagId::new("interop").unwrap(), "ns=1;s=Interop")
         .build()
         .unwrap();
-    let response = connection.browse_walk(request).await.unwrap();
+    let response = connection.browse(request).await.unwrap();
     let item = response.items().first().unwrap();
     assert!(!item.truncated());
     let nodes = item.outcome().as_ref().unwrap();
-    assert!(
+    let find = |address: &str| {
         nodes
             .iter()
-            .any(|node| node.address().canonical() == "ns=1;s=counter")
+            .find(|node| node.address().canonical() == address)
+            .unwrap_or_else(|| panic!("missing {address}"))
+    };
+    assert!(!find("ns=1;s=counter;UDINT").writable());
+    assert!(find("ns=1;s=writable/Int32;DINT").writable());
+    assert_eq!(
+        find("ns=1;s=scalar/Int32;DINT").array_dimensions(),
+        Some([].as_slice())
     );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node.address().canonical() == "ns=1;s=scalar/Int32")
+    assert_eq!(
+        find("ns=1;s=matrix/Int32_2x3;DINT").array_dimensions(),
+        Some([2, 3].as_slice())
     );
-    assert!(nodes.iter().all(|node| node.error().is_none()));
+    let mut read = ReadRequest::builder(connection.limits());
+    let mut variables = 0_usize;
+    for node in nodes {
+        if node
+            .options()
+            .get("node-class")
+            .is_none_or(|class| class != "Variable")
+        {
+            continue;
+        }
+        let name = node.options().get("browse-name").unwrap();
+        if matches!(name.as_str(), "structure" | "writable/structure") {
+            assert_eq!(
+                node.error().unwrap().kind(),
+                ErrorKind::Unsupported(Operation::Browse)
+            );
+        } else {
+            assert!(
+                node.error().is_none() && node.readable(),
+                "{name}: {node:?}"
+            );
+        }
+        read = read.tag(Tag::new(
+            TagId::new(name).unwrap(),
+            Arc::clone(node.address()),
+        ));
+        variables = variables.saturating_add(1);
+    }
+    assert!(variables > 50);
+    let reply = connection.read(read.build().unwrap()).await.unwrap();
+    assert_eq!(reply.items().len(), variables);
+    for item in reply.items() {
+        let name = item.tag().as_str();
+        if name.ends_with("/ExpandedNodeId")
+            || name.ends_with("/DataValue")
+            || name.ends_with("/DiagnosticInfo")
+        {
+            assert_eq!(
+                item.outcome().as_ref().unwrap_err().kind(),
+                ErrorKind::Unsupported(Operation::Read)
+            );
+        } else {
+            assert!(item.outcome().is_ok(), "{name}: {item:?}");
+        }
+    }
     let request = crate::BrowseRequest::builder(
         ResourceLimits::builder()
             .max_browse_nodes(1)
@@ -59,7 +101,7 @@ async fn opcua_interop_browse_walks_the_test_namespace() {
     .query(TagId::new("objects").unwrap(), "")
     .build()
     .unwrap();
-    let response = connection.browse_walk(request).await.unwrap();
+    let response = connection.browse(request).await.unwrap();
     assert!(response.items().first().unwrap().truncated());
     assert_eq!(
         response
@@ -105,7 +147,7 @@ fn opcua_browse_missing_attached_options_is_an_internal_error() {
         .build()
         .unwrap();
     assert_eq!(
-        block_on_with(&rig.clock, connection.browse_walk(request))
+        block_on_with(&rig.clock, connection.browse(request))
             .unwrap_err()
             .kind(),
         ErrorKind::Internal
@@ -862,6 +904,7 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
     let doubles =
         |values: &[f64]| PlcValue::List(values.iter().copied().map(PlcValue::F64).collect());
     let expected = vec![
+        ("structure", expected_reading()),
         ("scalar/Boolean", PlcValue::Bool(true)),
         ("scalar/SByte", PlcValue::I8(-12)),
         ("scalar/Byte", PlcValue::U8(200)),
@@ -941,7 +984,6 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
         ("scalar/ExpandedNodeId", "ExpandedNodeId"),
         ("scalar/DataValue", "DataValue"),
         ("scalar/DiagnosticInfo", "DiagnosticInfo"),
-        ("structure", "ExtensionObject"),
     ];
     let large = [
         ("large/Int32_4000", 4000_usize),
@@ -961,8 +1003,8 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
     }
     let reply = connection.read(request.build().unwrap()).await.unwrap();
     assert_eq!(reply.items().len(), 32);
-    assert_eq!(reply.iter_ok().count(), 28);
-    assert_eq!(reply.iter_failed().count(), 4);
+    assert_eq!(reply.iter_ok().count(), 29);
+    assert_eq!(reply.iter_failed().count(), 3);
     for ((name, expected), item) in expected.iter().zip(reply.items()) {
         assert_eq!(item.tag().as_str(), *name);
         assert_eq!(item.outcome().as_ref().unwrap(), expected, "{name}");
@@ -996,7 +1038,7 @@ async fn opcua_interop_reads_every_builtin_scalar_array_and_matrix_node() {
     }
     connection.close().await.unwrap();
     println!(
-        "public Read: 18 mapped scalars, four arrays, 2D/3D matrices and 4000/10000-element arrays exact; six named deferred-kind errors isolated; 8192-byte buffers; close passed"
+        "Read passed for a custom structure, built-in scalars, arrays and matrices with 8192-byte buffers. Three unsupported kinds were isolated."
     );
 }
 
@@ -1339,7 +1381,7 @@ fn opcua_idle_reopen_failure_and_close_during_activation_do_not_publish_a_sessio
 fn opcua_close_admission_prevents_an_expired_session_from_starting_recovery() {
     let (connection, clock, factory) = concrete(Rig::new());
     clock.advance(Duration::from_secs(120));
-    connection.state.set(ConnectionState::Closing);
+    connection.lifecycle.state.set(ConnectionState::Closing);
     let deadline = Deadline::after(clock.now(), Duration::from_secs(1)).unwrap();
     let error = block_on_with(
         &clock,
@@ -1356,3 +1398,447 @@ fn opcua_close_admission_prevents_an_expired_session_from_starting_recovery() {
 
 #[path = "reconnect_tests.rs"]
 mod reconnect_tests;
+
+async fn next_notification(stream: &mut crate::Subscription, tag: &str) -> crate::ReadItem {
+    let next = tokio::time::timeout(Duration::from_secs(6), stream.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let item =
+        next.unwrap_or_else(|| panic!("Publish stopped for {tag}: {:?}", stream.end_reason()));
+    assert_eq!(item.tag().as_str(), tag);
+    item
+}
+
+async fn next_change(stream: &mut crate::Subscription, tag: &str) -> PlcValue {
+    let item = next_notification(stream, tag).await;
+    assert_eq!(item.status().unwrap().code(), 0);
+    assert!(item.source_time().is_some() && item.server_time().is_some());
+    item.outcome().as_ref().unwrap().clone()
+}
+
+async fn next_counter(stream: &mut crate::Subscription) -> u32 {
+    let PlcValue::U32(value) = next_change(stream, "counter").await else {
+        panic!("expected UInt32 counter")
+    };
+    value
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let connection = driver
+        .connect(driver.parse_config(&uri).unwrap())
+        .await
+        .unwrap();
+    let request = crate::SubscribeRequest::builder(
+        connection.limits(),
+        crate::SubscriptionKind::ChangeOfState,
+        crate::QueuePolicy::Backpressure,
+    )
+    .tag_with_options(
+        Tag::new(
+            TagId::new("counter").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;s=counter;UDINT").unwrap()),
+        ),
+        crate::SubscribeOptions::default().with_sampling_interval(Duration::from_millis(250)),
+    )
+    .tag(Tag::new(
+        TagId::new("missing").unwrap(),
+        Arc::new(OpcuaAddress::parse("ns=1;s=missing").unwrap()),
+    ))
+    .build()
+    .unwrap();
+    let mut stream = connection.subscribe(request).await.unwrap();
+    assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
+    assert_eq!(stream.refused().len(), 1);
+    let missing = stream
+        .refused()
+        .get(&TagId::new("missing").unwrap())
+        .unwrap();
+    assert_eq!(missing.status().unwrap().code(), 0x8034_0000);
+    let first = next_counter(&mut stream).await;
+    assert!(next_counter(&mut stream).await > first);
+    connection.close().await.unwrap();
+    assert_eq!(connection.state(), ConnectionState::Closed);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while let Some(event) = stream.recv().await.unwrap() {
+            assert_eq!(event.tag().as_str(), "counter");
+        }
+    })
+    .await
+    .expect("closing must end the stream after draining queued changes");
+    assert_eq!(stream.end_reason(), None);
+    assert_eq!(stream.unsubscribe(), crate::LossCounters::default());
+}
+
+async fn next_server_time(stream: &mut crate::Subscription) -> crate::PlcDateTime {
+    let PlcValue::DateTime(value) = next_change(stream, "server-time").await else {
+        panic!("expected ServerStatus.CurrentTime")
+    };
+    value
+}
+
+// Ask the peer directly before CloseSession can delete anything. Even a leaked
+// subscription monitoring a constant value would answer Publish with a keep-alive.
+async fn assert_no_subscriptions(
+    session: &Session,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) {
+    use crate::opcua::generated::opcua_status_code::OpcuaStatusCode;
+    use crate::opcua::service::StatusFault;
+    use std::error::Error;
+
+    let result = session
+        .lane
+        .exchange_until(
+            &session.authentication_token,
+            826,
+            |request_header| Service::PublishRequest {
+                request_header,
+                subscription_acknowledgements: None,
+            },
+            deadline,
+            cancel,
+        )
+        .await;
+    let code = match result {
+        Ok(Service::PublishResponse {
+            response_header, ..
+        }) => response_header.service_result.0,
+        Ok(_) => panic!("expected a Publish response or service fault"),
+        Err(error) => {
+            error
+                .source()
+                .and_then(|source| source.downcast_ref::<StatusFault>())
+                .unwrap_or_else(|| panic!("expected BadNoSubscription, got {error}"))
+                .code
+        }
+    };
+    assert_eq!(code, OpcuaStatusCode::BadNoSubscription.value());
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+// covers: OPCUA-DIV-PUBLISH-ROUTING, OPCUA-SUB-STOP
+async fn opcua_interop_three_subscriptions_on_distinct_tags_route_correctly() {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(crate::transport::SystemClock::default());
+    let driver = OpcuaDriver::new().with_clock(Arc::clone(&clock));
+    let config = driver
+        .parse_config(&format!(
+            "{uri}&channel-lifetime-ms=2000&min-channel-lifetime-ms=1"
+        ))
+        .unwrap();
+    let deadline = || Deadline::after(clock.now(), Duration::from_secs(5)).unwrap();
+    let cancel = CancellationToken::new();
+    // Keep access to the underlying lane for the renewal and final deletion checks.
+    let session = driver
+        .open_session(&config, deadline(), &cancel)
+        .await
+        .unwrap();
+    let connection = OpcuaConnection::new(session, driver, config, Arc::clone(&clock));
+    let session = connection.current();
+    let subscribe = |name: &str, address: &str| {
+        let request = crate::SubscribeRequest::builder(
+            connection.limits(),
+            crate::SubscriptionKind::ChangeOfState,
+            crate::QueuePolicy::Backpressure,
+        )
+        .tag_with_options(
+            Tag::new(
+                TagId::new(name).unwrap(),
+                Arc::new(OpcuaAddress::parse(address).unwrap()),
+            ),
+            crate::SubscribeOptions::default().with_sampling_interval(Duration::from_millis(200)),
+        )
+        .build()
+        .unwrap();
+        connection.subscribe(request)
+    };
+    let mut counter = subscribe("counter", "ns=1;s=counter;UDINT").await.unwrap();
+    let mut fixed = subscribe("constant", "ns=1;s=scalar/Int32;DINT")
+        .await
+        .unwrap();
+    let mut time = subscribe("server-time", "ns=0;i=2258;DATE_AND_TIME")
+        .await
+        .unwrap();
+    for stream in [&counter, &fixed, &time] {
+        assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
+        assert!(stream.refused().is_empty(), "{:?}", stream.refused());
+    }
+
+    // Receive in reverse creation order. A Publish can serve any subscription.
+    let mut last_time = next_server_time(&mut time).await;
+    assert_eq!(
+        next_change(&mut fixed, "constant").await,
+        PlcValue::I32(-123_456_789)
+    );
+    let mut last_count = next_counter(&mut counter).await;
+    drop(fixed);
+
+    // Only recv drives the shared channel past its original token lifetime.
+    let first_renewal = session.lane.next_renewal().unwrap();
+    let until = clock
+        .now()
+        .checked_add(Duration::from_millis(2200))
+        .unwrap();
+    tokio::join!(
+        async {
+            while clock.now() < until {
+                let count = next_counter(&mut counter).await;
+                assert!(count > last_count);
+                last_count = count;
+            }
+        },
+        async {
+            while clock.now() < until {
+                let current = next_server_time(&mut time).await;
+                assert!(current > last_time);
+                last_time = current;
+            }
+        }
+    );
+    assert!(session.lane.next_renewal().unwrap() > first_renewal);
+    assert!(!session.lane.expired(session.revised_timeout));
+    assert_eq!(
+        time.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    assert_eq!(
+        counter.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    assert_no_subscriptions(&session, deadline(), &cancel).await;
+    connection.close().await.unwrap();
+}
+
+async fn native_stream(
+    kind: crate::SubscriptionKind,
+    name: &str,
+    address: &str,
+) -> (Box<dyn Connection>, crate::Subscription) {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let connection = driver
+        .connect(driver.parse_config(&uri).unwrap())
+        .await
+        .unwrap();
+    let request = crate::SubscribeRequest::builder(
+        connection.limits(),
+        kind,
+        crate::QueuePolicy::Backpressure,
+    )
+    .tag(Tag::new(
+        TagId::new(name).unwrap(),
+        Arc::new(OpcuaAddress::parse(address).unwrap()),
+    ))
+    .build()
+    .unwrap();
+    let stream = connection.subscribe(request).await.unwrap();
+    assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
+    assert!(stream.refused().is_empty(), "{:?}", stream.refused());
+    (connection, stream)
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+// covers: OPCUA-OP-SUBSCRIBE-CYCLIC, OPCUA-SUB-CYCLIC-EMIT
+async fn opcua_interop_cyclic_rereports_a_constant_node() {
+    let (connection, mut stream) = native_stream(
+        crate::SubscriptionKind::Cyclic(Duration::from_millis(250)),
+        "constant",
+        "ns=1;s=scalar/Int32;DINT",
+    )
+    .await;
+    // Only the first sample can come from a change to this immutable value.
+    let first = next_notification(&mut stream, "constant").await;
+    assert_eq!(
+        first.outcome().as_ref().unwrap(),
+        &PlcValue::I32(-123_456_789)
+    );
+    assert!(first.source_time().is_some() && first.server_time().is_some());
+    assert_eq!(first.status().unwrap().code(), 0);
+    for _ in 0..3 {
+        let repeated = next_notification(&mut stream, "constant").await;
+        assert_eq!(
+            repeated.outcome().as_ref().unwrap(),
+            first.outcome().as_ref().unwrap()
+        );
+        assert_eq!(repeated.status().unwrap().code(), 0);
+        assert_eq!(repeated.sampled_at(), first.sampled_at());
+        assert_eq!(repeated.source_time(), first.source_time());
+        assert_eq!(repeated.server_time(), first.server_time());
+    }
+    assert_eq!(
+        stream.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+// covers: OPCUA-OP-SUBSCRIBE-EVENT, OPCUA-SUB-EVENT-MAPPING
+async fn opcua_interop_event_subscription_receives_the_test_event() {
+    let (connection, mut stream) = native_stream(
+        crate::SubscriptionKind::Event,
+        "events",
+        "ns=1;s=events/Source|Severity=1,Message=1",
+    )
+    .await;
+    let mut previous = 0;
+    for _ in 0..2 {
+        let item = next_notification(&mut stream, "events").await;
+        assert!(item.status().is_none());
+        let PlcValue::Struct(event) = item.outcome().as_ref().unwrap() else {
+            panic!("expected an ordered event structure")
+        };
+        let [
+            (severity, PlcValue::U16(500)),
+            (message, PlcValue::Struct(localized)),
+        ] = event.fields()
+        else {
+            panic!("unexpected event fields: {event:?}")
+        };
+        assert_eq!(
+            (severity.as_str(), message.as_str()),
+            ("Severity", "Message")
+        );
+        assert_eq!(
+            localized.get("locale"),
+            Some(&PlcValue::String("en-US".to_owned()))
+        );
+        let Some(PlcValue::String(text)) = localized.get("text") else {
+            panic!("expected a localized event message")
+        };
+        let tick = text.strip_prefix("tick ").unwrap().parse::<u32>().unwrap();
+        assert!(tick > previous);
+        previous = tick;
+    }
+    assert_eq!(
+        stream.unsubscribe_and_wait().await.unwrap(),
+        crate::LossCounters::default()
+    );
+    connection.close().await.unwrap();
+}
+
+fn expected_reading() -> PlcValue {
+    PlcValue::Struct(
+        crate::PlcStruct::new(vec![
+            ("Id".to_owned(), PlcValue::U32(42)),
+            ("Value".to_owned(), PlcValue::F64(0.25)),
+            ("Label".to_owned(), PlcValue::String("sample".to_owned())),
+        ])
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer via interop/open62541/interop.sh"]
+// covers: OPCUA-READ-STRUCT-RESOLVE, OPCUA-TYPE-EXTENSION-OBJECT
+async fn opcua_interop_reads_the_custom_structure() {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let connection = driver
+        .connect(driver.parse_config(&uri).unwrap())
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let tag = Tag::new(
+            TagId::new("reading").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;s=structure").unwrap()),
+        );
+        let reply = connection
+            .read(request(&*connection, vec![tag]))
+            .await
+            .unwrap();
+        let item = reply.items().first().unwrap();
+        assert_eq!(item.outcome().as_ref().unwrap(), &expected_reading());
+        assert_eq!(item.status().unwrap().code(), 0);
+        assert!(item.source_time().is_some() && item.server_time().is_some());
+    }
+    connection.close().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs the disposable open62541 peer via interop/open62541/interop.sh"]
+// covers: OPCUA-WRITE-STRUCT
+async fn opcua_interop_custom_structure_write_then_read_round_trips() {
+    use crate::{PlcStruct, WriteOutcome};
+
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let driver = OpcuaDriver::new();
+    let config = driver
+        .parse_config(&format!("{uri}&access=read-write"))
+        .unwrap();
+    let connection = driver.connect(config).await.unwrap();
+    let variable = |name: &str| {
+        Tag::new(
+            TagId::new(name).unwrap(),
+            Arc::new(OpcuaAddress::parse(&format!("ns=1;s={name}")).unwrap()),
+        )
+    };
+    let writable = variable("writable/structure");
+    let fixed = variable("structure");
+    let fields = [
+        ("Id".to_owned(), PlcValue::U32(73)),
+        ("Value".to_owned(), PlcValue::F64(-3.5)),
+        (
+            "Label".to_owned(),
+            PlcValue::String("updated 水".to_owned()),
+        ),
+    ];
+    // The first operation on this session is a Write. Supply the fields in
+    // reverse order to distinguish name-based encoding from positional encoding.
+    let changed = PlcValue::Struct(PlcStruct::new(fields.iter().rev().cloned().collect()).unwrap());
+    let write = WriteRequest::builder(connection.limits())
+        .item(writable.clone(), changed.clone())
+        .item(fixed.clone(), changed)
+        .build()
+        .unwrap();
+    let response = connection.write(write).await.unwrap();
+    let accepted = response.get(writable.id()).unwrap();
+    assert!(
+        matches!(accepted.outcome(), WriteOutcome::Confirmed),
+        "{response:?}"
+    );
+    assert_eq!(accepted.status().unwrap().code(), 0);
+    let read = request(&*connection, vec![writable.clone(), fixed.clone()]);
+    let updated = connection.read(read).await.unwrap();
+
+    // Restore the disposable node before checking the captured values.
+    let restore = WriteRequest::builder(connection.limits())
+        .item(writable.clone(), expected_reading())
+        .build()
+        .unwrap();
+    let restored = connection.write(restore).await.unwrap();
+    assert_eq!(restored.confirmed_count(), 1, "{restored:?}");
+    let after = connection
+        .read(request(&*connection, vec![writable.clone()]))
+        .await
+        .unwrap();
+    connection.close().await.unwrap();
+
+    let denied = response.get(fixed.id()).unwrap();
+    assert!(
+        matches!(denied.outcome(), WriteOutcome::Rejected(error) if error.kind() == ErrorKind::AccessDenied)
+    );
+    assert!(
+        denied.status().is_none(),
+        "read-only access rejected locally"
+    );
+    let expected = PlcValue::Struct(PlcStruct::new(fields.into()).unwrap());
+    for (reply, tag, value) in [
+        (&updated, &writable, expected),
+        (&updated, &fixed, expected_reading()),
+        (&after, &writable, expected_reading()),
+    ] {
+        let item = reply.get(tag.id()).unwrap();
+        assert_eq!(item.status().unwrap().code(), 0);
+        assert_eq!(item.outcome().as_ref().unwrap(), &value);
+    }
+}

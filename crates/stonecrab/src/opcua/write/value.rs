@@ -17,8 +17,18 @@ impl Budget {
             bytes,
         }
     }
-    fn charge_bytes(&mut self, bytes: usize) -> Result<()> {
-        self.bytes = self.bytes.checked_sub(bytes).ok_or_else(resource)?;
+    pub(in crate::opcua) const fn remaining_bytes(self) -> usize {
+        self.bytes
+    }
+    pub(in crate::opcua) fn charge_nodes(&mut self, nodes: usize) -> Result<()> {
+        self.nodes = self.nodes.checked_sub(nodes).ok_or_else(resource)?;
+        Ok(())
+    }
+    pub(in crate::opcua) fn charge_bytes(&mut self, bytes: usize) -> Result<()> {
+        self.bytes = self
+            .remaining_bytes()
+            .checked_sub(bytes)
+            .ok_or_else(resource)?;
         Ok(())
     }
 }
@@ -38,12 +48,7 @@ pub(in crate::opcua) fn encode(
     let mut remaining = *budget;
     let (leaves, dimensions) = flatten(value, &mut remaining)?;
     check_shape(&dimensions, address, attributes)?;
-    if attributes.access.is_some_and(|access| access & 2 == 0) {
-        return Err(PlcError::new(
-            ErrorKind::AccessDenied,
-            "OPC UA variable is not writable",
-        ));
-    }
+    check_access(attributes)?;
     let encoding = select(address.data_type(), attributes.data_type, &leaves)?;
     let value = if matches!(value, PlcValue::Null) {
         VariantValue::Null
@@ -70,7 +75,7 @@ fn flatten<'a>(
     value: &'a PlcValue,
     budget: &mut Budget,
 ) -> Result<(Vec<&'a PlcValue>, Vec<usize>)> {
-    budget.nodes = budget.nodes.checked_sub(1).ok_or_else(resource)?;
+    budget.charge_nodes(1)?;
     let mut pending = vec![(value, 0_usize)];
     let mut dimensions = Vec::new();
     let mut leaves = Vec::new();
@@ -98,10 +103,7 @@ fn flatten<'a>(
             } else {
                 dimensions.push(values.len());
             }
-            budget.nodes = budget
-                .nodes
-                .checked_sub(values.len())
-                .ok_or_else(resource)?;
+            budget.charge_nodes(values.len())?;
             for value in values.iter().rev() {
                 pending.push((value, depth.saturating_add(1)));
             }
@@ -119,7 +121,17 @@ fn flatten<'a>(
     Ok((leaves, dimensions))
 }
 
-fn check_shape(
+pub(in crate::opcua) fn check_access(attributes: &Attributes) -> Result<()> {
+    if attributes.access.is_some_and(|access| access & 2 == 0) {
+        return Err(PlcError::new(
+            ErrorKind::AccessDenied,
+            "OPC UA variable is not writable",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::opcua) fn check_shape(
     dimensions: &[usize],
     address: &OpcuaAddress,
     attributes: &Attributes,
@@ -288,19 +300,19 @@ fn scalar(value: &PlcValue, encoding: Encoding) -> Result<Scalar> {
     })
 }
 
-fn signed<T: TryFrom<i64>>(value: &PlcValue) -> Result<T> {
+pub(in crate::opcua) fn signed<T: TryFrom<i64>>(value: &PlcValue) -> Result<T> {
     T::try_from(value.as_i64().ok_or_else(invalid)?).map_err(|_range| invalid())
 }
-fn unsigned<T: TryFrom<u64>>(value: &PlcValue) -> Result<T> {
+pub(in crate::opcua) fn unsigned<T: TryFrom<u64>>(value: &PlcValue) -> Result<T> {
     T::try_from(value.as_u64().ok_or_else(invalid)?).map_err(|_range| invalid())
 }
-fn boolean(value: &PlcValue) -> Result<bool> {
+pub(in crate::opcua) fn boolean(value: &PlcValue) -> Result<bool> {
     value.as_bool().ok_or_else(invalid)
 }
-fn double(value: &PlcValue) -> Result<f64> {
+pub(in crate::opcua) fn double(value: &PlcValue) -> Result<f64> {
     value.as_f64().ok_or_else(invalid)
 }
-fn float(value: &PlcValue) -> Result<f32> {
+pub(in crate::opcua) fn float(value: &PlcValue) -> Result<f32> {
     if let PlcValue::F32(value) = value {
         return Ok(*value);
     }
@@ -397,7 +409,7 @@ fn array(leaves: &[&PlcValue], encoding: Encoding) -> Result<Array> {
     })
 }
 
-fn invalid() -> PlcError {
+pub(in crate::opcua) fn invalid() -> PlcError {
     PlcError::new(
         ErrorKind::InvalidDataType,
         "OPC UA write value does not exactly fit its type or shape",
@@ -409,7 +421,7 @@ fn unsupported() -> PlcError {
         "OPC UA write value type is not implemented",
     )
 }
-fn resource() -> PlcError {
+pub(in crate::opcua) fn resource() -> PlcError {
     PlcError::new(
         ErrorKind::ResourceLimit,
         "OPC UA write value exceeds its node, depth or byte budget",

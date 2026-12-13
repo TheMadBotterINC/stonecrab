@@ -21,19 +21,22 @@ using declarative profiles, write coils and holding registers when a connection 
 write access, and run the same code against a built-in simulator with no network and no
 hardware. It has been checked against independent Modbus servers (pymodbus 3.8.6,
 libmodbus 3.1.11 and diagslave 3.6) and has never touched a physical device. **It is alpha
-software and is not for production use yet**: it subscribes only by polling, does not
-browse or discover, its Modbus RTU and ASCII drivers have met an independent server
-(diagslave 3.6) through a TCP gateway and through a serial port of the driver on a
-pseudo-terminal pair, in hosted runs, but never a serial device or an electrical line, and
-its APIs may change before 1.0.
+software and is not for production use yet**. Modbus and the simulator use polling.
+The opt-in OPC UA driver in this checkout reads and writes scalar custom
+structures and supports native change-of-state, cyclic and event subscriptions.
+Device discovery remains unsupported. Hosted
+runs tested Modbus RTU and ASCII against diagslave 3.6 through a TCP gateway
+and a pseudo-terminal pair. Physical serial devices and electrical lines remain
+unverified. The APIs may change before 1.0.
 
 ## Add it
 ```sh
 cargo add stonecrab
 ```
 That one line gives you the simulator, the Modbus drivers (TCP, UDP, RTU and ASCII) and
-the sensor profiles; TLS, the board adapters and the OPC UA module are the opt-in `tls`,
-`boards` and `opcua` features. `stonecrab` 0.3.0 is published on crates.io (2026-10-29), so
+the sensor profiles. TLS and the board adapters use the opt-in `tls` and `boards` features.
+**OPC UA requires this checkout.** Its opt-in `opcua` feature is absent from the
+`v0.3.0` tag and from both the default and `full` feature sets. `stonecrab` 0.3.0 is published on crates.io (2026-10-29), so
 it fetches 0.3.0; the alpha, 0.2.0 (2026-10-27), and the specification-stage placeholder
 0.1.0 stay listed as old versions. Releases are tagged `v<version>` from `v0.3.0` on; 0.2.0
 has no tag, and there is no GitHub release.
@@ -53,7 +56,7 @@ Everything is in the one crate; the features only decide what is compiled in.
 | `transport` | `stonecrab::transport`, deadline-bounded transports; the only thing that needs Tokio, and on whenever `modbus` is | no |
 | `serial` | the serial transport in `stonecrab::transport` (`SerialFactory`, one worker thread per port); on whenever `modbus` is | no |
 | `tls` | the TLS transport in `stonecrab::transport` (`TlsFactory`: rustls with the ring provider, TLS 1.3 and 1.2, trust anchors you give) and `modbus-tcp:tls`; brings in `transport`, rustls and ring, which needs a C compiler | no |
-| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: address grammar and public anonymous None/modern-policy sessions with connect/read/write/close (`OpcuaDriver`); extended scalar, array and matrix reads available; needs `transport`, OS nonce generation | no |
+| `opcua` | `stonecrab::opcua` provides `OpcuaDriver` for secure or explicit None sessions, reads and opt-in writes of scalars, arrays, matrices and scalar custom structures, browse and native subscriptions. It uses `transport`, OS nonce generation and a bounded XML parser for legacy dictionaries. | no |
 | `boards` | `stonecrab::boards`, direct board adapters: the MAX31855 thermocouple converter over an `SpiBus` and the ADXL345 accelerometer over an `I2cBus`; needs `sensors`, no Tokio | no |
 | `adapters-linux` | `LinuxSpiDev`, which reads a `/dev/spidev` node on a worker thread; brings in `boards` and `transport` | no |
 | `testkit` | `stonecrab::testkit`, fakes and the driver contract suite for tests; not for applications | no |
@@ -64,14 +67,33 @@ constrained target; then pick the features you need. The crate README,
 
 ## Capability matrix
 
-S111 adds bounded core browse queries, flat node results and a provided
-`Connection::browse` method. Current drivers keep its Unsupported default; the OPC UA
-walk and typed metadata remain S112/S113 ([ADR-0049](docs/adr/0049-core-browse-contract.md)).
+OPC UA supports bounded hierarchical browsing, variable types, access flags and
+subtree filtering ([ADR-0051](docs/adr/0051-opcua-typed-browse.md)). Modbus and
+the simulator retain the unsupported default for browse.
+
+Use `Connection::read` for a [custom OPC UA structure](crates/stonecrab/docs/components/opcua.md#custom-structure-reads).
+A scalar binary value returns a `PlcValue::Struct` with fields in declaration
+order. If the server supplies no matching definition, the result preserves
+the encoding ID and body in the fields `typeId` and `body`.
+
+To [write a custom structure](crates/stonecrab/docs/components/opcua.md#custom-structure-writes),
+enable `access=read-write` and supply the complete value as a `PlcValue::Struct`.
+Use the variable address without a type suffix or index range. The driver
+requires a matching definition and checks the fields before sending the write.
+
+Call `Connection::subscribe` on an OPC UA connection to
+[receive changes](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions),
+[repeat the latest samples on a timer](crates/stonecrab/docs/components/opcua.md#native-cyclic-subscriptions)
+or [select event fields](crates/stonecrab/docs/components/opcua.md#native-event-subscriptions).
+Check `refused()` for individual setup errors. Calling `recv()` drives delivery
+and channel renewal. Subscribe again after a disconnect.
+
 Support levels use only the labels of the project's hardware-evidence policy
 ([`docs/SPEC.md`](docs/SPEC.md)): `build-tested`, `simulator-tested`,
 `interoperability-tested` and `hardware-verified`, plus `planned` and `not supported`.
 `interoperability-tested` means a run against an independent implementation (here
-pymodbus 3.8.6 in the `interop` CI job, and libmodbus 3.1.11 in `interop-libmodbus` for
+open62541 v1.5.9 locally for OPC UA, pymodbus 3.8.6 in the `interop` CI job,
+and libmodbus 3.1.11 in `interop-libmodbus` for
 the rows that say so; the `interop-toxiproxy` job adds fault injection against both and
 changes no level). Nothing is `hardware-verified`.
 
@@ -103,7 +125,11 @@ changes no level). Nothing is `hardware-verified`.
 | Modbus ASCII | read, write and ping over ASCII framing on a serial-to-IP gateway (`modbus-ascii:tcp://`) or a serial port (`modbus-ascii:///dev/ttyUSB0`): every area, writes read back, a range selection, frames of 511 characters, an exception, a unit the slave does not serve | interoperability-tested (job `interop-ascii`, diagslave 3.6 as `-m ascii -a 1` on a serial device behind socat; first hosted run 40843548924, 9 of 9, on 2026-10-29; and through the driver's own serial port, job `interop-serial-port`, diagslave 3.6 and socat on a pseudo-terminal pair of a Linux host at 19200 8N1, 11 of 11 in its first hosted run, 40849466167, on 2026-10-29: no electrical line, no serial device, and a pseudo-terminal cannot show the 7E1 of the line) | `MBS-OP-READ`, `MBS-OP-WRITE`, `MBS-OP-PING`, `MBS-TRANS-TCP`, `MBS-TRANS-SERIAL`, `MBS-ASCII-SEND`, `MBS-ASCII-LRC`, `MBS-ASCII-WIRE-MODEL`, `MBS-ASCII-TIMING`; `interop_ascii_holding_registers_are_written_and_read_back`, `interop_serial_the_silence_before_a_request_is_kept_on_the_line`; ADR-0024 |
 | Modbus ASCII | LRC errors, bad digits, a missing CR or LF, noise before the colon, a late reply after a timeout, a lost serial link and its reopen, replies from another unit | simulator-tested; the inter-frame delay before a request and a lost serial link and its reopen are also interoperability-tested on a pseudo-terminal pair (job `interop-serial-port`, first hosted run 40849466167) | `MBS-ASCII-LRC`, `MBS-ASCII-PARSE`, `MBS-ASCII-RESYNC`, `MBS-ASCII-TIMING`, `MBS-BUS-LATE-REPLY`, `MBS-BUS-CORRELATION`; `interop_serial_the_silence_before_a_request_is_kept_on_the_line`, `interop_serial_a_lost_port_is_disconnected_and_the_next_request_reopens_it` |
 | Modbus ASCII | a serial device; broadcast and shared ports | planned; broadcast and shared ports not supported | no hardware record yet (HW2); `MBS-CFG-UNIT-ID`, `MBS-BUS-SHARED-PORT` |
-| OPC UA (M3, feature `opcua`) | a client: the secure channel and session, read, write, browse and native subscriptions | anonymous None connect/read/close interoperability-tested with open62541 (S92); extended scalar, array and matrix values supported (S95); Bytes/LocalizedText and typed read metadata supported (S98); separate registry/cache credentials and explicit plain username sessions supported (S99); staged writes with explicit read-write access and checked scalar/array/matrix encoding supported (S100); endpoint selection/overrides and private GetEndpoints probe checked (S96); pinned upstream codec corpus checked (S93), bounded request/response chunking tested (S94); all three modern policies in SIGN/SIGN_ENCRYPT and secure discovery/certificate proofs interoperability-tested (S106/S107); protected username/X.509 identities interoperability-tested on secure channels (S108); operation-driven renewal and idle channel/session recovery interoperability-tested (S109); request-driven reconnect simulator-tested (S110); browse and native subscriptions planned | `docs/parity/opcua.md` (slices S76 to S123 of `docs/POST_ALPHA_PLAN.md`); the client design is [ADR-0034](docs/adr/0034-opcua-client-design.md) (accepted S97) |
+| OPC UA (M3, feature `opcua`) | a client: the secure channel and session, read, write, browse and native subscriptions | anonymous None connect/read/close interoperability-tested with open62541 (S92); extended scalar, array and matrix values supported (S95); Bytes/LocalizedText and typed read metadata supported (S98); separate registry/cache credentials and explicit plain username sessions supported (S99); staged writes with explicit read-write access and checked scalar/array/matrix encoding supported (S100); endpoint selection/overrides and private GetEndpoints probe checked (S96); pinned upstream codec corpus checked (S93), bounded request/response chunking tested (S94); all three modern policies in SIGN/SIGN_ENCRYPT and secure discovery/certificate proofs interoperability-tested (S106/S107); protected username/X.509 identities interoperability-tested on secure channels (S108); operation-driven renewal and idle channel/session recovery interoperability-tested (S109); request-driven reconnect simulator-tested (S110); typed browse, readback and native change-of-state, cyclic and event subscriptions interoperability-tested locally with open62541 v1.5.9 (S113–S118) | `docs/parity/opcua.md` (slices S76 to S123 of `docs/POST_ALPHA_PLAN.md`); the client design is [ADR-0034](docs/adr/0034-opcua-client-design.md) (accepted S97) |
+| OPC UA (M3, feature `opcua`) | read a scalar custom structure via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields | [Repeated and mixed reads](docs/evidence/opcua-s119.md) (S119) |
+| OPC UA (M3, feature `opcua`) | write and read back a scalar custom structure via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required fields on an anonymous None session | [Write and readback](interop/open62541/README.md#s120-custom-structure-writes) (S120) |
+| OPC UA (M3, feature `opcua`) | legacy dictionary reads and writes, optional string presence and lost write replies | simulator-tested | `OPCUA-READ-STRUCT-RESOLVE`, `OPCUA-WRITE-STRUCT` (S119–S120) |
+| OPC UA (M3, feature `opcua`) | decode and encode one-dimensional array members | build-tested | `OPCUA-READ-STRUCT-DECODE`, `OPCUA-WRITE-STRUCT` (S119–S120) |
 | Simulator (`sim`) | read, write, scripted failures, bounded read retry | simulator-tested | driver contract suite; `docs/parity/sim.md` |
 | Connection cache (`ConnectionCache`, core) | one lease at a time per connection string, waiters in arrival order, the lease, wait, idle, ping and close bounds, eviction and close; subscription restore not supported | simulator-tested | the simulator and Modbus TCP over the fake transport, on the fake clock; `TOOL-CC-*` in `docs/parity/tools.md`; ADR-0030 |
 | Event pump (`EventPump`, core) | named batches read at an interval after an initial delay, on a connection or a lease from the connection cache; a tick during a running fetch skipped and counted, a pause after failed fetches, start, stop and close, one consumer with at most one queued event per batch; subscription trigger, configuration files and value transformations not supported | simulator-tested | the simulator and Modbus TCP over the fake transport, on the fake clock; `TOOL-EP-*` in `docs/parity/tools.md`; ADR-0031 |
@@ -122,6 +148,28 @@ data types, byte-order modes, configuration keys, tested peers and platforms is
 [`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md). Every upstream behavior claim has a
 parity row in [`docs/parity/`](docs/parity); divergences from Apache PLC4X are listed
 there with their references.
+
+## Virtual factory
+
+Run `mise run factory` from a checkout with Docker Compose and Rust. The
+[factory](interop/factory/README.md) serves 19 measurements from six synthetic
+devices over loopback Modbus TCP, RTU over TCP and OPC UA. The checks browse
+variables, inject sensor faults, interrupt all three transports and verify
+that every reading goes stale with its original timestamp before recovery.
+The test removes its containers and keeps logs in `target/interop-evidence/factory/`.
+
+To try the [profile validator](crates/stonecrab/examples/profile_validate.rs)
+without Docker, replay the documented SOLO temperature controller map locally.
+The synthetic input of 250 should yield 25.0 °C with good quality.
+
+```sh
+cargo run --locked --example profile_validate -- \
+  profiles/documented/modbus-rtu/solo_slm1_c.toml \
+  --fixture interop/factory/profiles/fixtures/solo.toml
+```
+
+Omit `--fixture` to check a profile and list the input names and types. Add
+`--features opcua` before `--` when validating an OPC UA profile.
 
 ## Quick start
 Clone the repository (the profiles are repository data, not shipped in the package) and run

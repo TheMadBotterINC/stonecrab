@@ -127,7 +127,7 @@ pub use response::{ItemError, ProtocolStatus, ReadItem, UnknownReason, WriteOutc
 pub use secret::Secret;
 pub use state::{StateCell, StateWatch};
 pub use subscribe_request::{
-    QueuePolicy, SubscribeRequest, SubscribeRequestBuilder, SubscriptionKind,
+    QueuePolicy, SubscribeOptions, SubscribeRequest, SubscribeRequestBuilder, SubscriptionKind,
 };
 pub use subscription::{LossCounters, Subscription, SubscriptionSender};
 pub use tag::{ProtocolAddress, Tag, TagId};

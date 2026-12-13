@@ -134,6 +134,28 @@ pub(crate) fn wake_all(wakers: Vec<Waker>) {
     }
 }
 
+/// Return `Pending` once, waking the task, so that whoever polls gets control back. Only
+/// for a poller that ran a whole tick without ever giving it back; a `Pending` that waits
+/// on nothing would also make the testkit's executor jump the fake clock ahead.
+#[cfg(any(test, feature = "sim", feature = "modbus"))]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "unreachable_pub forbids plain pub in a private module"
+)]
+pub(crate) async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            std::task::Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

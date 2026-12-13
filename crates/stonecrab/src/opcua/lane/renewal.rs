@@ -3,7 +3,7 @@
 //! # Compatibility: docs/parity/opcua.md#OPCUA-LIFE-RENEWAL
 //! # Compatibility: docs/parity/opcua.md#OPCUA-DIV-RENEWAL-FAILURE
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Lane, Request, State, error, missing_request};
 use crate::opcua::channel::Lifetime;
@@ -15,7 +15,7 @@ use crate::opcua::generated::extension_object_definition::ExtensionObjectDefinit
 use crate::opcua::generated::message_security_mode::MessageSecurityMode;
 use crate::opcua::generated::security_token_request_type::SecurityTokenRequestType;
 use crate::opcua::options::MessageSecurity;
-use crate::opcua::service::{decode_service, encode_service, request_header, status_error};
+use crate::opcua::service::{decode_response, encode_service, request_header, status_error};
 use crate::opcua::wire::Wire;
 use crate::{CancellationToken, Deadline, ErrorKind, PlcError, Result};
 
@@ -30,17 +30,16 @@ impl Lane {
             || now.saturating_duration_since(state.last_activity) >= session_timeout
     }
 
-    pub(super) async fn prepare(
+    pub(in crate::opcua) fn next_renewal(&self) -> Option<Instant> {
+        self.lock().renewal.as_ref()?.lifetime.next_renewal()
+    }
+
+    pub(in crate::opcua) async fn prepare(
         &self,
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if !self
-            .lock()
-            .renewal
-            .as_ref()
-            .is_some_and(|renewal| renewal.lifetime.due(self.clock.now()))
-        {
+        if self.next_renewal().is_none_or(|due| self.clock.now() < due) {
             return Ok(());
         }
         let _guard = self
@@ -56,7 +55,7 @@ impl Lane {
         else {
             return Ok(());
         };
-        let request = self.reserve(Some((UaByteString::null(), self.clock.now())))?;
+        let request = self.reserve(Some((UaByteString::null(), self.clock.now())), 0)?;
         let mut attempt = Attempt {
             lane: self,
             finished: false,
@@ -207,7 +206,7 @@ impl Lane {
         } else if chunk.security != AsymmetricHeader::none() {
             return Err(error(ErrorKind::MalformedData, "foreign renewal policy"));
         }
-        let response = decode_service(&chunk.body)?;
+        let response = decode_response(&chunk.body, chunk.sequence.request_id)?;
         let Service::OpenSecureChannelResponse {
             response_header,
             server_protocol_version,
@@ -220,8 +219,7 @@ impl Lane {
         if response_header.service_result.0 & 0xC000_0000 != 0 {
             return Err(status_error(response_header.service_result));
         }
-        if response_header.request_handle != chunk.sequence.request_id
-            || server_protocol_version != 0
+        if server_protocol_version != 0
             || security_token.channel_id != self.channel_id
             || security_token.token_id == 0
             || security_token.token_id == renewal.token.token_id

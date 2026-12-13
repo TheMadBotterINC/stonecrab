@@ -226,7 +226,8 @@ definition that the response covers:
 - `received_at` is the `wall_now` you pass, `received_mono` is the driver's sampling
   instant and `source_time` is the device's own timestamp. It is `None` when the driver
   reports none and is never filled in from another clock.
-- `protocol_status` is the status the driver attached to the item.
+- `protocol_status` preserves the main item's status, including any raw status bytes.
+  A status field read separately never replaces it.
 
 Scaling runs in the declared order with checked arithmetic. An integer stays an integer
 through `multiply` and `offset` with an integral constant, through `clamp` with integral
@@ -242,6 +243,15 @@ missing or unreadable is `Unknown`; a value rule that lists the unscaled value i
 or `Uncertain`, and when that is the quality the measurement ends up with, its `reason` is
 `Measurement::quality_reason`. `Quality::Stale` is never produced here: only the
 stale tracker, which knows a value's age, sets it (see below).
+
+For a successful read with protocol `opcua`, the top two status bits also
+contribute to quality. The pipeline treats `00` as `Good`, `01` as `Uncertain`
+and both `10` and `11` as `Bad`. A usable `Uncertain` value still goes through
+scaling. The same rule applies to readable status fields named in the quality
+mapping, even when their fault bit is clear. For example, an `Uncertain` status
+word with a clear alarm bit makes an otherwise good measurement `Uncertain`.
+A set bit listed in `bad_when` still makes it `Bad`. Other protocols' codes
+have their own meanings and do not undergo this severity check.
 
 ```rust
 use stonecrab::sensors::Quality;

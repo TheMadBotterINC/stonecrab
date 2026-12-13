@@ -5,13 +5,64 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Added (S120)** OPC UA writes of scalar `PlcValue::Struct` values on
+  read-write connections. The driver resolves the binary layout from
+  metadata without reading the current value. It checks field names and
+  types, encodes in declaration order and permits omitted optional fields.
+  Unknown names and missing required fields reject only the affected item.
+  A lost reply after possible transmission leaves the outcome `Unknown`.
+  The driver never replays the write.
+- **Test evidence (S120)** All 27 selected [open62541 tests](interop/open62541/README.md#s120-custom-structure-writes)
+  and the native peer check passed locally. A fresh anonymous None session
+  wrote a `Reading`, verified its fields in declaration order and restored
+  the original value. The driver rejected the read-only node locally.
+- **Added (S119)** OPC UA reads of scalar binary custom structures. Each
+  session caches up to 64 definitions after successful decoding. The driver
+  checks `DataTypeDefinition` first and can fall back to a legacy binary
+  dictionary. Optional fields and one-dimensional arrays of built-in types
+  1–12 retain their declaration order. An unresolved value preserves its
+  `typeId` and `body`. Custom structures in subscription values remain unsupported.
+- **Test evidence (S119)** from 26 passing [open62541 tests](interop/open62541/README.md#s119-custom-structure-reads)
+  run locally. The driver resolved a three-field `Reading` through
+  `DataTypeDefinition` on repeated reads and in a 32-tag batch.
+- **Added (S118)** native OPC UA cyclic and event subscriptions. A cyclic
+  request repeats each tag's latest sample in request order and counts skipped
+  ticks. Event subscriptions select fields through `SubscribeOptions` or the
+  address and return one ordered structure per event. A malformed field count
+  produces an error for that event without discarding the rest of the batch.
+- **Added (S115–S117)** native OPC UA change-of-state subscriptions through
+  `Connection::subscribe`. Receivers share one Publish request per session and
+  drive channel renewal. `unsubscribe_and_wait()` waits for server cleanup.
+  After a disconnect the application must subscribe again.
+- **Added (S114)** per-tag sampling intervals, server queue sizes and ordered
+  event fields through `SubscribeOptions`. Polling drivers reject explicit native
+  parameters before I/O. The native queue reports per-tag setup refusals,
+  separate loss counters and a typed end reason after a disconnect. The in-memory
+  producer exercises cancellation and delivery.
+- **Fixed** sensor quality for OPC UA values and mapped status fields.
+  An `Uncertain` reading stays at least `Uncertain` after scaling, even with a
+  clear alarm bit. The measurement preserves the main item's status and raw
+  status bytes.
+- **Added** the offline `profile_validate` example with optional typed fixture
+  replay and a read-only [virtual factory](interop/factory/README.md). The
+  `factory` example polls 19 measurements on six synthetic devices over Modbus
+  TCP, Modbus RTU over TCP and OPC UA. The loopback checks exercise typed
+  browse, sensor faults, stale values during an outage and recovery.
+- **Test evidence** from two [short soaks](docs/evidence/soak/short-2026-12-13/).
+  The simulator reconnected 16 times in four minutes. Modbus TCP recovered
+  after all three pymodbus container restarts in 100 seconds. Both passed the
+  memory check. Long-duration stability and hardware behavior remain unverified.
+- The opt-in OPC UA driver now supports bounded browse with typed variable
+  addresses, array shape, server access flags and per-node errors. The
+  `BrowseRequest` builder accepts a child-first subtree filter. The tagged
+  0.3.0 crate lacks the OPC UA driver.
 - **Added (S100, opt-in `opcua`):** staged policy-None writes, gated by explicit read-write
   access. Type selection uses the suffix, bounded session metadata, then explicit
   inference. Scalars/arrays/matrices use checked conversions, exact TIME milliseconds
   and DateTime ticks; partial ranges require lists. Device statuses stay per-item;
   possible transmission is tracked per request and never replayed. Ranged address hints
   now reflect List. Owned WriteRequests dispose deep caller trees iteratively, including
-  rejected and abandoned operations. Custom structures and secure policies remain planned.
+  rejected and abandoned operations. This write path covers built-in types.
 - **Added (S99):** `DriverRegistry::connect_with` and a per-cache credential provider,
   keeping secrets separate from URI text and cache keys. Additive X.509 identity paths
   preserve the published Credentials fields; activation remains S108. OPC UA username

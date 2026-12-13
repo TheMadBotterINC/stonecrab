@@ -908,4 +908,248 @@ mod tests {
         block_on_with(&rig.clock, rig.connection.close()).expect("close after soak");
         assert_eq!(rig.clock.sleeper_count(), 0, "shutdown leaves no timers");
     }
+
+    const DEVICES: u16 = 64;
+    const DROPS: u16 = 64;
+
+    async fn fresh_pair(
+        acquisition: &mut Acquisition<'_>,
+        clock: &FakeClock,
+        level: u16,
+        running: bool,
+    ) -> Measurement {
+        let first = acquisition.recv().await.unwrap().unwrap();
+        let second = acquisition.recv().await.unwrap().unwrap();
+        assert_eq!(name_quality(&first), (LEVEL, Quality::Good));
+        assert_eq!(first.value, Some(PlcValue::U16(level)));
+        assert_eq!(first.raw, first.value);
+        assert_eq!(first.received_mono, clock.now());
+        assert_eq!(first.received_at, clock.wall_now());
+        assert_eq!(first.quality_before_stale, None);
+        assert_eq!(name_quality(&second), (PUMP, Quality::Good));
+        assert_eq!(second.value, Some(PlcValue::Bool(running)));
+        assert_eq!(second.received_mono, first.received_mono);
+        first
+    }
+
+    // The failed item must expire exactly once while its sibling stays current.
+    async fn partial_then_fresh(
+        device: &SimDevice,
+        acquisition: &mut Acquisition<'_>,
+        clock: &FakeClock,
+        mut level: Measurement,
+        expected: u16,
+        running: bool,
+    ) {
+        device
+            .push_failure(FailureStep::PartialFailure(vec![id(LEVEL)]))
+            .unwrap();
+        let bad = acquisition.recv().await.unwrap().unwrap();
+        assert_eq!(name_quality(&bad), (LEVEL, Quality::Bad));
+        assert_eq!((bad.value, bad.raw), (None, None));
+        let pump = acquisition.recv().await.unwrap().unwrap();
+        assert_eq!(name_quality(&pump), (PUMP, Quality::Good));
+        assert_eq!(
+            pump.received_mono.duration_since(level.received_mono),
+            ms(100)
+        );
+        assert_eq!(pump.value, Some(PlcValue::Bool(running)));
+        let stale = acquisition.recv().await.unwrap().unwrap();
+        assert_eq!(
+            clock.now().duration_since(level.received_mono),
+            ms(150).saturating_add(NANO)
+        );
+        level.quality_before_stale = Some(Quality::Good);
+        level.quality = Quality::Stale;
+        assert_eq!(
+            stale, level,
+            "retained sample kept its timestamps and value"
+        );
+        let recovered = fresh_pair(acquisition, clock, expected.saturating_add(1), running).await;
+        assert_eq!(
+            recovered.received_mono.duration_since(stale.received_mono),
+            ms(200)
+        );
+    }
+
+    // The sink counts applications independently of a missing acknowledgement.
+    async fn write_without_ack(
+        device: &SimDevice,
+        connection: &dyn Connection,
+        output: &stonecrab::Tag,
+        probe: &ReadRequest,
+        expected: u16,
+        cycle: u16,
+    ) {
+        use stonecrab::{UnknownReason, WriteOutcome, WriteRequest};
+
+        device
+            .push_failure(FailureStep::UnknownAfterTransmit)
+            .unwrap();
+        let request = WriteRequest::builder(connection.limits())
+            .item(output.clone(), PlcValue::U16(expected))
+            .build()
+            .unwrap();
+        let mut write = connection.write(request);
+        assert!(
+            poll_once(&mut write).is_pending(),
+            "write occupies the link"
+        );
+        let busy = connection.read(probe.clone()).await.unwrap_err();
+        assert_eq!(busy.kind(), ErrorKind::Backpressure);
+        assert_eq!(device.sink_writes(), u64::from(cycle));
+        let reply = write.await.unwrap();
+        assert_eq!(reply.unknown_count(), 1);
+        assert!(
+            matches!(
+                reply.results().first().unwrap().outcome(),
+                WriteOutcome::Unknown(UnknownReason::TimeoutAfterTransmit)
+            ),
+            "an applied write with no acknowledgement stays unknown"
+        );
+        assert_eq!(device.sink_writes(), u64::from(cycle).saturating_add(1));
+    }
+
+    /// Each simulated link is terminal after a drop. The caller reconnects and
+    /// starts a new acquisition, checking the device's continuing ramp and sink.
+    async fn exercise_link(
+        driver: &SimDriver,
+        profile: &SensorProfile,
+        clock: &FakeClock,
+        index: u16,
+    ) {
+        use stonecrab::sim::SimAddress;
+        use stonecrab::{ConnectionState, Driver, Tag};
+
+        let name = format!("tank{index}");
+        let device = driver.device(&name).unwrap();
+        let uri = format!("sim://{name}");
+        let output = Tag::new(
+            id("out"),
+            Arc::new(SimAddress::parse("SINK/out:u16").unwrap()),
+        );
+        let probe = ReadRequest::builder(ResourceLimits::builder().build().unwrap())
+            .tag(Tag::new(
+                id(LEVEL),
+                Arc::new(SimAddress::parse("STATE/level:u16").unwrap()),
+            ))
+            .build()
+            .unwrap();
+        let running = index.is_multiple_of(2);
+        for cycle in 0..=DROPS {
+            let connection = driver
+                .connect(driver.parse_config(&uri).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(connection.state(), ConnectionState::Connected);
+            assert_eq!(
+                device.sink_writes(),
+                u64::from(cycle),
+                "no replay on reconnect"
+            );
+            let mut acquisition =
+                Acquisition::new(profile, driver, connection.as_ref(), clock, ms(100)).unwrap();
+            let expected = index
+                .saturating_mul(1000)
+                .saturating_add(cycle.saturating_mul(2));
+            let level = fresh_pair(&mut acquisition, clock, expected, running).await;
+            if cycle == DROPS {
+                connection.close().await.unwrap();
+                assert_eq!(connection.state(), ConnectionState::Closed);
+                break;
+            }
+
+            partial_then_fresh(&device, &mut acquisition, clock, level, expected, running).await;
+            write_without_ack(
+                &device,
+                connection.as_ref(),
+                &output,
+                &probe,
+                expected,
+                cycle,
+            )
+            .await;
+            device.push_failure(FailureStep::Disconnect).unwrap();
+            assert_eq!(
+                acquisition.recv().await.unwrap(),
+                None,
+                "link loss ends delivery"
+            );
+            assert_eq!(
+                connection.state(),
+                ConnectionState::Failed(ErrorKind::Disconnected)
+            );
+            assert_eq!(
+                connection.read(probe.clone()).await.unwrap_err().kind(),
+                ErrorKind::Disconnected
+            );
+            connection.close().await.unwrap();
+            assert_eq!(connection.state(), ConnectionState::Closed);
+            assert_eq!(
+                acquisition.recv().await.unwrap(),
+                None,
+                "no post-close events"
+            );
+            assert_eq!(device.pending_failures(), 0);
+        }
+        assert_eq!(device.sink_writes(), u64::from(DROPS));
+    }
+
+    // covers: SPEC mandatory-failure-cases / "network outage, recovery", "stale last-known values"
+    // covers: SPEC / "After an ambiguous write timeout, expose an unknown outcome"
+    #[test]
+    fn virtual_load_recovers_4096_links_without_replaying_writes_or_refreshing_stale_values() {
+        let clock = FakeClock::default();
+        let profile = sim_profile("keep_raw = true\nstale_after_ms = 150", "");
+        let mut driver = SimDriver::new().with_clock(Arc::new(clock.clone()));
+        let mut counters = Vec::new();
+        for index in 0..DEVICES {
+            let latency = ms(u64::from(index % 4).saturating_add(1));
+            let device = SimDevice::new().with_latency(latency);
+            // Distinct ranges per device detect cross-connection delivery.
+            let initial = PlcValue::U16(index.saturating_mul(1000));
+            let (level, levels) = SimTag::new(initial.clone()).with_read_counter();
+            let (pump, pumps) =
+                SimTag::new(PlcValue::Bool(index.is_multiple_of(2))).with_read_counter();
+            device.set("level", level).unwrap();
+            device.ramp("level", initial, PlcValue::U16(1)).unwrap();
+            device.set("pump", pump).unwrap();
+            counters.push((levels, pumps));
+            driver = driver.with_device(&format!("tank{index}"), device).unwrap();
+        }
+
+        // Poll all links before advancing shared time. Each live client has
+        // one pending operation or timer. The executor bounds the poll count.
+        let mut clients: Vec<_> = (0..DEVICES)
+            .map(|index| Box::pin(exercise_link(&driver, &profile, &clock, index)))
+            .collect();
+        let mut peak = 0;
+        block_on_with(
+            &clock,
+            std::future::poll_fn(|cx| {
+                clients.retain_mut(|client| client.as_mut().poll(cx).is_pending());
+                assert_eq!(clock.sleeper_count(), clients.len());
+                peak = peak.max(clock.sleeper_count());
+                if clients.is_empty() {
+                    std::task::Poll::Ready(())
+                } else {
+                    std::task::Poll::Pending
+                }
+            }),
+        );
+        assert_eq!(peak, usize::from(DEVICES));
+        assert_eq!(clock.sleeper_count(), 0);
+        for (levels, pumps) in counters {
+            assert_eq!(
+                levels.load(Ordering::Relaxed),
+                u32::from(DROPS).saturating_mul(2).saturating_add(1),
+                "no unobserved ramp reads"
+            );
+            assert_eq!(
+                pumps.load(Ordering::Relaxed),
+                u32::from(DROPS).saturating_mul(3).saturating_add(1),
+                "including partial batches"
+            );
+        }
+    }
 }

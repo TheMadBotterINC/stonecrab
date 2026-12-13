@@ -1140,6 +1140,63 @@ mod tests {
         assert_eq!(measurement.protocol_status, Some(status), "success status");
     }
 
+    // covers: SENSORS-MEASUREMENTS / OPC UA can deliver a usable value with Uncertain status
+    #[test]
+    fn opcua_uncertain_quality_survives_scaling_and_status_rules() {
+        let profile = profile(BOILER);
+        for (protocol, code, expected) in [
+            ("opcua", 0x4000_0000, Quality::Uncertain),
+            ("opcua", 0x40C0_0480, Quality::Uncertain),
+            ("opcua", 0x3FFF_FFFF, Quality::Good),
+            ("opcua", 0x8000_0000, Quality::Bad),
+            ("opcua", 0xFFFF_FFFF, Quality::Bad),
+            ("other", 0x4000_0000, Quality::Good),
+        ] {
+            let status = ProtocolStatus::new(protocol, code)
+                .with_raw(&[1, 2], NonZeroUsize::new(2).unwrap())
+                .unwrap();
+            let items = vec![
+                ok(BOILER_ID, PlcValue::I16(250))
+                    .with_status(status.clone())
+                    .with_source_time(wall()),
+                ok("boiler_temperature.open_circuit", PlcValue::U16(0)),
+                ok("boiler_temperature.healthy", PlcValue::Bool(true)),
+                ok("boiler_temperature.drift", PlcValue::Bool(false)),
+            ];
+            let reading = measure(&profile, items).remove(0);
+            assert_eq!(reading.quality, expected, "{protocol} {code:#x}");
+            assert_eq!(
+                reading.protocol_status,
+                Some(status),
+                "status including raw bytes"
+            );
+            assert_eq!(reading.source_time, Some(wall()));
+            assert_eq!(reading.raw, Some(PlcValue::I16(250)));
+            assert_eq!(reading.value, Some(PlcValue::F64(25.0)));
+        }
+    }
+
+    #[test]
+    fn mapped_uncertain_opcua_status_fields_cannot_certify_a_good_value() {
+        let profile = profile(BOILER);
+        for (fault, expected) in [(0, Quality::Uncertain), (8, Quality::Bad)] {
+            let items = vec![
+                ok(BOILER_ID, PlcValue::I16(250)).with_status(ProtocolStatus::new("opcua", 0)),
+                ok("boiler_temperature.open_circuit", PlcValue::U16(fault))
+                    .with_status(ProtocolStatus::new("opcua", 0x4000_0000)),
+                ok("boiler_temperature.healthy", PlcValue::Bool(true)),
+                ok("boiler_temperature.drift", PlcValue::Bool(false)),
+            ];
+            let reading = measure(&profile, items).remove(0);
+            assert_eq!(reading.quality, expected, "status bit word {fault}");
+            assert_eq!(
+                reading.protocol_status,
+                Some(ProtocolStatus::new("opcua", 0)),
+                "the main value retains its own status"
+            );
+        }
+    }
+
     // covers: SPEC mandatory-failure-cases / F6 timestamp absence
     #[test]
     fn an_absent_source_time_stays_absent_and_a_present_one_is_not_replaced() {

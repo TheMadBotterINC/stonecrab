@@ -8,7 +8,7 @@ use crate::codec::BoundedReader;
 use crate::opcua::codec::{DateTime, Depth, UaString};
 use crate::opcua::codec::{Scalar, VariantValue};
 use crate::opcua::generated::timestamps_to_return::TimestampsToReturn;
-use crate::opcua::service::StatusFault;
+use crate::opcua::service::{StatusFault, decode_service};
 use crate::testkit::{
     FakeClock, FakeTransport, FakeTransportProbe, Reaction, Script, Step, block_on_with,
 };
@@ -53,9 +53,22 @@ impl Rig {
             cancel: CancellationToken::new(),
         }
     }
-    fn request(&self) -> OpFuture<'_, Service> {
+    fn exchange(
+        &self,
+        encoding_id: u32,
+        build: fn(RequestHeader) -> Service,
+    ) -> OpFuture<'_, Service> {
         self.lane
-            .exchange(&self.token, 631, read, None, &self.cancel)
+            .exchange(&self.token, encoding_id, build, None, &self.cancel)
+    }
+    fn request(&self) -> OpFuture<'_, Service> {
+        self.exchange(631, read)
+    }
+    fn publish(&self) -> OpFuture<'_, Service> {
+        self.exchange(826, |request_header| Service::PublishRequest {
+            request_header,
+            subscription_acknowledgements: None,
+        })
     }
     fn reply(value: i32) -> Script {
         Script::strict(vec![Step::respond(move |_| {
@@ -101,6 +114,46 @@ fn status_source(problem: &PlcError) -> &StatusFault {
             return status;
         }
         source = source.source().expect("status retained in source chain");
+    }
+}
+
+#[test]
+fn opcua_subscription_responses_must_echo_the_request_handle() {
+    for (encoding_id, hex) in [
+        (
+            790_u16,
+            include_str!("../../../../../fixtures/opcua/services/CreateSubscriptionResponse.hex"),
+        ),
+        (
+            754,
+            include_str!("../../../../../fixtures/opcua/services/CreateMonitoredItemsResponse.hex"),
+        ),
+        (
+            829,
+            include_str!("../../../../../fixtures/opcua/services/PublishResponse.hex"),
+        ),
+        (
+            850,
+            include_str!("../../../../../fixtures/opcua/services/DeleteSubscriptionsResponse.hex"),
+        ),
+    ] {
+        // These independent bodies carry handle 42. The channel request ID is 1.
+        let mut body = vec![1, 0];
+        body.extend(encoding_id.to_le_bytes());
+        body.extend(
+            hex.split_whitespace()
+                .map(|byte| u8::from_str_radix(byte, 16).unwrap()),
+        );
+        let expected = decode_service(&body).unwrap();
+        let rig = Rig::new(
+            Script::strict(vec![Step::respond(move |_| {
+                Some(message(1, 1, 17, 29, &body))
+            })]),
+            1,
+        );
+        let err = ready(&mut rig.request()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::MalformedData, "{expected:?}");
+        assert!(err.to_string().contains("foreign response handle"));
     }
 }
 
@@ -305,6 +358,38 @@ fn opcua_a_service_fault_is_a_device_error_with_the_status_name() {
 }
 
 #[test]
+fn opcua_a_foreign_service_fault_is_rejected_before_status_conversion() {
+    let fault = service_fault(2, 0x8001_0000);
+    let problem = decode_service(&fault).unwrap_err();
+    assert_eq!(problem.kind(), ErrorKind::DeviceException);
+    assert_eq!(status_source(&problem).code, 0x8001_0000);
+
+    let rig = Rig::new(
+        Script::strict(vec![Step::respond(move |_| {
+            Some(message(1, 1, 17, 29, &fault))
+        })]),
+        1,
+    );
+    let problem = ready(&mut rig.request()).unwrap_err();
+    assert_eq!(problem.kind(), ErrorKind::MalformedData);
+    assert!(problem.to_string().contains("foreign response handle"));
+    assert!(!rig.lane.is_failed());
+
+    let rig = scheduled(Script::strict(vec![Step::respond(|_| {
+        Some(crate::opcua::responder::open(
+            1,
+            1,
+            17,
+            &service_fault(2, 0x8001_0000),
+        ))
+    })]));
+    let problem = ready(&mut rig.request()).unwrap_err();
+    assert_eq!(problem.kind(), ErrorKind::MalformedData);
+    assert!(problem.to_string().contains("foreign response handle"));
+    assert!(rig.lane.is_failed());
+}
+
+#[test]
 fn opcua_a_service_fault_is_not_retried() {
     let rig = Rig::new(
         Script::strict(vec![Step::respond(|_| {
@@ -388,6 +473,36 @@ fn opcua_full_pending_table_refuses_without_sending() {
     assert_eq!(rig.probe.sent().len(), 1);
     drop(first);
     assert!(rig.lane.lock().pending.is_empty());
+}
+
+#[test]
+fn opcua_publish_leaves_a_slot_for_reads_without_consuming_a_refused_request_id() {
+    let rig = Rig::new(Rig::reply(7), 1);
+    assert_eq!(
+        ready(&mut rig.publish()).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 0);
+    assert_eq!(value(ready(&mut rig.request()).unwrap()), 7);
+
+    let rig = Rig::new(Script::default(), 2);
+    let mut publish = rig.publish();
+    assert!(poll(&mut publish).is_pending());
+    assert_eq!(
+        ready(&mut rig.publish()).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 1);
+    let mut read = rig.request();
+    assert!(poll(&mut read).is_pending());
+    assert!(poll(&mut publish).is_pending());
+    assert!(poll(&mut read).is_pending());
+    assert_eq!(rig.probe.sent().len(), 2);
+    assert_eq!(rig.lane.lock().request_id, 2);
+    drop(read);
+    drop(publish);
+    assert!(rig.lane.lock().pending.is_empty());
+    assert!(!rig.lane.is_failed());
 }
 
 #[test]
@@ -669,17 +784,26 @@ fn opcua_clock_and_encoding_failures_release_the_request_without_io() {
     assert!(rig.lane.lock().failure.is_none());
     assert_eq!(rig.probe.sent(), Vec::<Bytes>::new());
 
-    let rig = Rig::new(Script::default(), 1);
+    let rig = Rig::new(Script::default(), 2);
     // SystemTime on Windows cannot represent an instant outside OPC UA's tick range.
     if let Some(far) =
         std::time::SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(1_000_000_000_000))
     {
         rig.clock.set_wall_now(far);
-        assert_eq!(
-            ready(&mut rig.request()).unwrap_err().kind(),
-            ErrorKind::InvalidConfig
-        );
-        assert!(rig.lane.lock().pending.is_empty());
+        for mut exchange in [rig.request(), rig.publish()] {
+            assert_eq!(
+                ready(&mut exchange).unwrap_err().kind(),
+                ErrorKind::InvalidConfig
+            );
+            assert!(rig.lane.lock().pending.is_empty());
+        }
+        assert_eq!(rig.probe.sent().len(), 0);
+        assert!(!rig.lane.is_failed());
+        // Both slots must be free again for Publish to enter the lane.
+        rig.clock.set_wall_now(std::time::UNIX_EPOCH);
+        let mut publish = rig.publish();
+        assert!(poll(&mut publish).is_pending());
+        assert_eq!(rig.probe.sent().len(), 1);
     }
 }
 
@@ -759,7 +883,7 @@ fn opcua_internal_lease_invariants_fail_with_typed_errors() {
 #[test]
 fn opcua_duplicate_and_unsolicited_responses_are_rejected() {
     let rig = Rig::new(Script::default(), 1);
-    let _request = rig.lane.reserve(None).unwrap();
+    let _request = rig.lane.reserve(None, 0).unwrap();
     let frame = |sequence| {
         Frame::single(Body::Message(SecureChunk {
             channel_id: 17,
@@ -840,6 +964,87 @@ impl Drop for Reenter {
             let _state = lane.lock();
         }
     }
+}
+
+#[test]
+fn opcua_capacity_waiters_wake_outside_the_lock_and_recheck_their_own_limits() {
+    let rig = Rig::new(Script::default(), 2);
+    let lane = Arc::new(rig.lane);
+    let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let waker = Waker::from(Arc::new(Reenter {
+        lane: Arc::downgrade(&lane),
+        wakes: Arc::clone(&wakes),
+    }));
+    let mut cx = Context::from_waker(&waker);
+    let first = lane.reserve(None, 0).unwrap();
+    let second = lane.reserve(None, 0).unwrap();
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    let mut publish = pin!(lane.wait_capacity(1, deadline, &rig.cancel));
+    let mut delete = pin!(lane.wait_capacity(0, deadline, &rig.cancel));
+    assert!(publish.as_mut().poll(&mut cx).is_pending());
+    assert!(delete.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(lane.lock().waiters.len(), 2);
+    drop(first);
+    assert!(wakes.load(Ordering::SeqCst) > 0);
+    assert!(publish.as_mut().poll(&mut cx).is_pending());
+    assert!(matches!(delete.as_mut().poll(&mut cx), Poll::Ready(Ok(()))));
+    assert_eq!(lane.lock().waiters.len(), 1);
+    drop(second);
+    assert!(matches!(
+        publish.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(()))
+    ));
+    assert_eq!(lane.lock().waiters.len(), 0);
+    assert_eq!(lane.lock().request_id, 2);
+    assert!(lane.lock().pending.is_empty());
+    assert_eq!(rig.clock.sleeper_count(), 0);
+    assert_eq!(rig.probe.sent().len(), 0);
+}
+
+#[test]
+fn opcua_capacity_waits_release_registrations_on_drop_cancellation_timeout_and_lane_failure() {
+    let rig = Rig::new(Script::default(), 1);
+    let _slot = rig.lane.reserve(None, 0).unwrap();
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    let impossible = rig.lane.wait_capacity(1, deadline, &rig.cancel);
+    assert_eq!(
+        block_on_with(&rig.clock, impossible).unwrap_err().kind(),
+        ErrorKind::ResourceLimit
+    );
+
+    let mut abandoned: OpFuture<'_, ()> =
+        Box::pin(rig.lane.wait_capacity(0, deadline, &rig.cancel));
+    assert!(poll(&mut abandoned).is_pending());
+    assert_eq!(rig.lane.lock().waiters.len(), 1);
+    drop(abandoned);
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    let cancel = CancellationToken::new();
+    let mut cancelled: OpFuture<'_, ()> = Box::pin(rig.lane.wait_capacity(0, deadline, &cancel));
+    assert!(poll(&mut cancelled).is_pending());
+    cancel.cancel();
+    assert_eq!(
+        ready(&mut cancelled).unwrap_err().kind(),
+        ErrorKind::Cancelled
+    );
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    let blocked = rig.lane.wait_capacity(0, deadline, &rig.cancel);
+    assert_eq!(
+        block_on_with(&rig.clock, blocked).unwrap_err().kind(),
+        ErrorKind::Timeout
+    );
+    assert_eq!(rig.clock.now(), deadline.instant());
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    let mut failed: OpFuture<'_, ()> = Box::pin(rig.lane.wait_capacity(0, deadline, &rig.cancel));
+    assert!(poll(&mut failed).is_pending());
+    rig.lane.fail(error(ErrorKind::Disconnected, "lane failed"));
+    assert_eq!(
+        ready(&mut failed).unwrap_err().kind(),
+        ErrorKind::Disconnected
+    );
+    assert_eq!(rig.lane.lock().waiters.len(), 0);
+    assert_eq!(rig.clock.sleeper_count(), 0);
+    assert_eq!(rig.probe.sent().len(), 0);
 }
 
 #[test]
@@ -1561,6 +1766,59 @@ fn renewal_replies() -> Script {
 }
 
 #[test]
+fn opcua_next_renewal_tracks_the_current_token_on_the_lane_clock() {
+    let unscheduled = Rig::new(Script::default(), 1);
+    assert_eq!(unscheduled.lane.next_renewal(), None);
+
+    let rig = scheduled(renewal_replies());
+    let clock = rig.lane.clock();
+    let now = clock.now();
+    assert_eq!(rig.lane.next_renewal(), Some(now));
+    let deadline = Deadline::after(now, Duration::from_secs(1)).unwrap();
+    block_on_with(&rig.clock, rig.lane.prepare(deadline, &rig.cancel)).unwrap();
+    let next = now.checked_add(Duration::from_millis(750));
+    assert_eq!(rig.lane.next_renewal(), next);
+    rig.clock.advance(Duration::from_millis(749));
+    assert_eq!(clock.now(), rig.clock.now());
+    block_on_with(&rig.clock, rig.lane.prepare(deadline, &rig.cancel)).unwrap();
+    assert_eq!(rig.lane.next_renewal(), next);
+    assert_eq!(rig.probe.sent().len(), 1);
+}
+
+#[test]
+fn opcua_crowded_publish_checks_capacity_before_and_after_waiting_for_renewal() {
+    let rig = scheduled(renewal_replies());
+    let gate = block_on_with(&rig.clock, rig.lane.renewal_lock.lock());
+    let mut publish = rig.publish();
+    assert!(poll(&mut publish).is_pending());
+    // Seven other requests enter the eight-slot table while Publish waits.
+    let slots = (0..7)
+        .map(|_| rig.lane.reserve(None, 0).unwrap())
+        .collect::<Vec<_>>();
+    for pending in rig.lane.lock().pending.values_mut() {
+        pending.queued = false;
+    }
+    drop(gate);
+    // A newly arriving Publish is refused without starting renewal.
+    assert_eq!(
+        ready(&mut rig.publish()).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 0);
+    // The waiting Publish can renew, but cannot take the last slot afterwards.
+    assert_eq!(
+        ready(&mut publish).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 1);
+    assert!(rig.probe.sent().first().unwrap().starts_with(b"OPN"));
+    assert_eq!(rig.lane.lock().pending.len(), 7);
+    assert_eq!(value(ready(&mut rig.request()).unwrap()), 7);
+    drop(slots);
+    assert!(rig.lane.lock().pending.is_empty());
+}
+
+#[test]
 fn opcua_concurrent_requests_share_one_renewal_and_cancelling_a_waiter_keeps_the_channel() {
     let rig = scheduled(renewal_replies());
     let gate = block_on_with(&rig.clock, rig.lane.renewal_lock.lock());
@@ -1631,7 +1889,7 @@ fn opcua_full_correlation_table_does_not_turn_renewal_admission_backpressure_int
  {
     let rig = scheduled(renewal_replies());
     let slots = (0..8)
-        .map(|_| rig.lane.reserve(None).unwrap())
+        .map(|_| rig.lane.reserve(None, 0).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(
         block_on_with(&rig.clock, rig.request()).unwrap_err().kind(),
@@ -1830,7 +2088,10 @@ fn opcua_renewal_rejects_repeated_client_entropy_and_preserves_keys_on_derivatio
         } else {
             let request = rig
                 .lane
-                .reserve(Some((UaByteString::new(vec![0xa6; 32]), rig.clock.now())))
+                .reserve(
+                    Some((UaByteString::new(vec![0xa6; 32]), rig.clock.now())),
+                    0,
+                )
                 .unwrap();
             let frame = Frame::parse(&crate::opcua::responder::open_response(
                 1, request.id, 17, 30, 1000, 0,

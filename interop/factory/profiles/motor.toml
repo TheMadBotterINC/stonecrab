@@ -1,0 +1,40 @@
+id = "motor"
+schema_version = 1
+validation = "synthetic"
+
+[connection]
+scheme = "opcua"
+
+[provenance]
+source = "Stonecrab virtual factory, synthetic loopback data only"
+
+[[measurements]]
+name = "vibration_mm_s"
+address = "ns=2;s=Motor/Vibration;UINT"
+data_type = "UINT"
+scaling = [{ divide = 100.0 }]
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "ns=2;s=Motor/Status;UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "temperature"
+address = "ns=2;s=Motor/Temperature;UINT"
+data_type = "UINT"
+unit = "Cel"
+scaling = [{ divide = 10.0 }]
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "ns=2;s=Motor/Status;UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "runtime"
+address = "ns=2;s=Motor/Runtime;UINT"
+data_type = "UINT"
+unit = "s"
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "ns=2;s=Motor/Status;UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }

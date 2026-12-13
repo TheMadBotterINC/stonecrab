@@ -26,11 +26,13 @@ too; an unknown write outcome is never collapsed into a rejection or replayed.
 | The same boundary on a real wire, through `stonecrab::modbus` (reads) | interoperability-tested |
 | Subscription types and their bounded event queue: `SubscribeRequest`, `Subscription`, `QueuePolicy`, `LossCounters` | simulator-tested (unit and property tests; the simulator and `modbus` poll through them since S55) |
 | Polling subscriptions: the shared producer behind `Connection::subscribe` of the simulator and `modbus` | simulator-tested |
+| Native subscription contract (S114, ADR-0052) | simulator-tested with an in-memory producer. OPC UA change-of-state, cyclic and event subscriptions are interoperability-tested locally with open62541. |
 | Connection cache: `ConnectionCache`, `LeasedConnection` (ADR-0030) | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Event pump: `EventPump`, `TagBatch`, `BatchEvent` (ADR-0031): timer batches on connections or cache leases; no subscription trigger, configuration files or value transformations | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Object PLC Mapping: `PlcEntity`, `EntityField`, `FieldValue`, `plc_entity!`, `EntityManager`, `ConnectedEntity` (ADR-0033): entities read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
-| Browse contract: named bounded queries, flat nodes, correlated query outcomes and truncation (S111, ADR-0049) | build-tested types/builders; Unsupported default simulator-tested; no driver browse support yet |
-| Device browse and discover | not supported |
+| Browse contract: named bounded queries, flat nodes, correlated query outcomes and truncation (S111, ADR-0049) | build-tested types/builders; Unsupported default simulator-tested; OPC UA typed browse since S113 |
+| OPC UA browse | interoperability-tested with open62541 |
+| Device discovery | not supported |
 | Calendar values: `PlcSignedDuration`, `PlcDate`, `PlcTimeOfDay`, `PlcDateTime` (ADR-0021) | build-tested (unit and property tests); no driver decodes them yet |
 | Lists: `PlcValue::List`, `PlcValueType::List` (ADR-0022) | simulator-tested (unit tests; the Modbus driver reads and writes them through array selections over the fake transport) |
 | Bytes and bounded ordered structures: `PlcValue::Bytes`, `PlcValue::Struct`, `PlcStruct` (ADR-0036) | build-tested; OPC UA ByteString/LocalizedText interoperability-tested |
@@ -81,6 +83,48 @@ assert_eq!(value.as_f64(), None);
 assert_eq!(deadline.remaining(now), Some(Duration::from_secs(1)));
 # Ok::<(), stonecrab::PlcError>(())
 ```
+
+## Native subscription contract
+
+`SubscribeRequestBuilder::tag_with_options` associates `SubscribeOptions` with a
+tag ID without changing the order of `items()`. Use `options(id)` to inspect a
+tag's explicit parameters. Default options are equivalent to `tag`. The simulator
+and Modbus polling drivers reject explicit native options before I/O with
+`Unsupported(Operation::Subscribe)`.
+
+- The sampling interval may be zero to request the fastest available sampling.
+  A cyclic delivery interval must still be positive.
+- The requested server queue size is independent of the local queue limit.
+- Only `SubscriptionKind::Event` accepts an ordered selection of unique field names.
+  The total size of all field names must fit `ResourceLimits::max_buffered_bytes`.
+
+`SubscriptionSender::native` creates a bounded queue with mode `Native` and no
+polling interval. It starts no task. A producer can record per-tag setup errors
+with `with_refusal` on the receiver. The caller can inspect `refused()` even when
+other tags succeed. Each refusal needs a unique tag ID, counts toward
+`max_items_per_request` and takes no space in the event queue.
+
+`record_native_loss` adds server overflow indications, missing sequence numbers
+and unrecognized notifications to separate saturating counters in `LossCounters`.
+One overflow indication may cover several lost samples. These counters are
+independent of local queue loss and skipped ticks. `LossCounters::skipped`
+also counts missed native cyclic reports once samples are available.
+
+When a producer calls `end(ErrorKind::Disconnected)`, a waiting receiver wakes
+and `recv()` drains queued events before returning `None`. The consumer can inspect
+`end_reason()` to distinguish a failure from ordinary sender drop.
+
+OPC UA reports `SubscriptionMode::Native` for `ChangeOfState`, `Cyclic(period)`
+and `Event`. The cyclic period belongs to the request. For all three kinds
+`stream.interval()` returns `None` because the driver uses native monitoring.
+The consumer drives delivery by polling `recv()`. After a disconnect, create
+a new subscription explicitly.
+
+Dropping a subscription or calling `unsubscribe()` stops local delivery and
+discards queued events. A native driver can defer server cleanup. Call
+`unsubscribe_and_wait().await` to wait for cleanup and receive the final loss
+counters. Cleanup failure leaves local delivery stopped. Polling subscriptions
+have no server cleanup to await.
 
 ## Connection cache
 `ConnectionCache` is the first PLC4X tool in Stonecrab (ADR-0030; upstream's
@@ -309,6 +353,10 @@ contradict an address hint. Empty and Unicode display names remain data.
 `Unsupported(Operation::Browse)` with zero-latency Validation diagnostics and no I/O,
 even if the request is cancelled/expired. Overrides must enforce the actual connection
 limits, default request deadline, cancellation and bounded continuation cleanup.
-`LeasedConnection` forwards through its existing lease gate. The simulator, Modbus and
-OPC UA still report browse unsupported. The OPC UA walk and metadata are S112/S113;
-no new driver capability or protocol traffic is claimed by these types.
+`LeasedConnection` forwards through its existing lease gate. The simulator and Modbus keep
+the unsupported default. OPC UA overrides it with a bounded hierarchical walk.
+
+An optional `filter` on the request builder runs once per validated node, children
+before parents. Rejecting an item drops its subtree. The original traversal budget
+and truncation flags stand, and parent indices refer to the retained list. Keep
+predicates fast and nonblocking because they run on the caller's task.

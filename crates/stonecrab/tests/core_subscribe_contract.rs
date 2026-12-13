@@ -10,8 +10,8 @@ mod tests {
 
     use stonecrab::testkit::FixtureAddress;
     use stonecrab::{
-        CancellationToken, Deadline, ErrorKind, QueuePolicy, ResourceLimits, SubscribeRequest,
-        SubscribeRequestBuilder, SubscriptionKind, Tag, TagId,
+        CancellationToken, Deadline, ErrorKind, PlcStruct, QueuePolicy, ResourceLimits,
+        SubscribeOptions, SubscribeRequest, SubscribeRequestBuilder, SubscriptionKind, Tag, TagId,
     };
 
     const SECOND: SubscriptionKind = SubscriptionKind::Cyclic(Duration::from_secs(1));
@@ -77,6 +77,153 @@ mod tests {
         .expect("valid request");
         assert_eq!(plain.deadline(), None, "no deadline by default");
         assert!(plain.cancel().is_none(), "no token by default");
+        assert!(!plain.has_native_options());
+    }
+
+    #[test]
+    fn native_parameters_follow_tag_identity_without_changing_items_or_local_queue_policy() {
+        let parameters = SubscribeOptions::default()
+            .with_sampling_interval(Duration::from_secs(1))
+            .with_sampling_interval(Duration::ZERO)
+            .with_server_queue_size(1)
+            .with_server_queue_size(u32::MAX);
+        let zero = SubscribeOptions::default().with_server_queue_size(0);
+        let make = || {
+            SubscribeRequest::builder(
+                limits(4, 1),
+                SubscriptionKind::ChangeOfState,
+                QueuePolicy::DropOldest,
+            )
+        };
+        let request = make()
+            .tag(tag("b"))
+            .tag_with_options(tag("d"), parameters.clone())
+            .tag_with_options(tag("c"), SubscribeOptions::default())
+            .tag_with_options(tag("a"), zero)
+            .build()
+            .expect("native options");
+        assert!(request.has_native_options());
+        assert_eq!(request.queue(), QueuePolicy::DropOldest);
+        let items: &[Tag] = request.items();
+        assert_eq!(
+            items
+                .iter()
+                .map(|item| item.id().as_str())
+                .collect::<Vec<_>>(),
+            ["b", "d", "c", "a"],
+        );
+        let options = request.options(tag("d").id()).expect("tag d");
+        assert_eq!(options.sampling_interval(), Some(Duration::ZERO));
+        assert_eq!(options.server_queue_size(), Some(u32::MAX));
+        let no_fields: &[String] = &[];
+        assert_eq!(options.event_fields(), no_fields);
+        let cloned = request.clone();
+        assert_eq!(cloned.options(tag("d").id()), Some(&parameters));
+        let explicit_zero = request.options(tag("a").id()).expect("tag a");
+        assert_eq!(explicit_zero.sampling_interval(), None);
+        assert_eq!(explicit_zero.server_queue_size(), Some(0));
+        for id in ["b", "c", "unknown"] {
+            assert!(request.options(tag(id).id()).is_none());
+        }
+        let defaults = make()
+            .tag_with_options(tag("a"), SubscribeOptions::default())
+            .build()
+            .expect("defaults");
+        assert!(!defaults.has_native_options());
+    }
+
+    #[test]
+    fn native_parameters_share_the_request_item_and_duplicate_checks() {
+        let make = || SubscribeRequest::builder(limits(2, 1), SECOND, QueuePolicy::DropOldest);
+        let options = SubscribeOptions::default().with_sampling_interval(Duration::from_millis(1));
+        let duplicate = make()
+            .tag(tag("a"))
+            .tag_with_options(tag("a"), options.clone())
+            .tag(tag("b"))
+            .build()
+            .expect_err("same tag twice");
+        assert_eq!(duplicate.kind(), ErrorKind::InvalidConfig);
+        let overflow = make()
+            .tag_with_options(tag("a"), options.clone())
+            .tag(tag("b"))
+            .tag_with_options(tag("c"), options)
+            .build()
+            .expect_err("three tags");
+        assert_eq!(overflow.kind(), ErrorKind::ResourceLimit);
+    }
+
+    #[test]
+    fn native_event_fields_are_ordered_unique_and_bounded_by_name_and_structure_size() {
+        for name in ["", " name", "name ", "bad\0name", "\t"] {
+            let error = SubscribeOptions::default()
+                .with_event_field(name)
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+        }
+        let mut options = SubscribeOptions::default()
+            .with_event_field("Time")
+            .unwrap()
+            .with_event_field("Message")
+            .unwrap()
+            .with_event_field("time")
+            .unwrap();
+        assert_eq!(options.event_fields(), ["Time", "Message", "time"]);
+        assert_eq!(options.server_queue_size(), None);
+        let duplicate = options.clone().with_event_field("Time").unwrap_err();
+        assert_eq!(duplicate.kind(), ErrorKind::InvalidConfig);
+        let exact = "é".repeat(128);
+        assert_eq!(exact.len(), TagId::MAX_BYTES);
+        options = options.with_event_field(&exact).expect("exact byte limit");
+        let oversized = options
+            .clone()
+            .with_event_field(&format!("{exact}x"))
+            .unwrap_err();
+        assert_eq!(oversized.kind(), ErrorKind::ResourceLimit);
+        for index in options.event_fields().len()..PlcStruct::MAX_FIELDS {
+            options = options.with_event_field(&format!("field{index}")).unwrap();
+        }
+        assert_eq!(options.event_fields().len(), PlcStruct::MAX_FIELDS);
+        let too_many = options.with_event_field("overflow").unwrap_err();
+        assert_eq!(too_many.kind(), ErrorKind::ResourceLimit);
+    }
+
+    #[test]
+    fn native_event_fields_require_event_kind_and_share_the_request_byte_budget() {
+        let limits = ResourceLimits::builder()
+            .max_frame_bytes(8)
+            .max_buffered_bytes(8)
+            .build()
+            .expect("tiny buffer");
+        let make = |kind| SubscribeRequest::builder(limits, kind, QueuePolicy::Backpressure);
+        let event = SubscribeOptions::default()
+            .with_server_queue_size(3)
+            .with_event_field("Id")
+            .unwrap()
+            .with_event_field("é")
+            .unwrap();
+        let exact = || {
+            make(SubscriptionKind::Event)
+                .tag_with_options(tag("first"), event.clone())
+                .tag_with_options(tag("second"), event.clone())
+        };
+        let request = exact().build().expect("eight bytes");
+        let options = request.options(tag("second").id()).expect("second tag");
+        assert_eq!(options.event_fields(), ["Id", "é"]);
+        assert_eq!(options.server_queue_size(), Some(3));
+        let extra = SubscribeOptions::default().with_event_field("x").unwrap();
+        let error = exact()
+            .tag_with_options(tag("third"), extra)
+            .tag(tag("first"))
+            .build()
+            .expect_err("field budget error sticks");
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit);
+        for kind in [SECOND, SubscriptionKind::ChangeOfState] {
+            let error = make(kind)
+                .tag_with_options(tag("a"), event.clone())
+                .build()
+                .expect_err("event fields on a value subscription");
+            assert_eq!(error.kind(), ErrorKind::InvalidConfig);
+        }
     }
 
     #[test]

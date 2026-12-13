@@ -6,11 +6,8 @@ use crate as library;
 
 mod address;
 mod attributes;
-#[cfg_attr(
-    not(all(test, feature = "testkit")),
-    expect(dead_code, reason = "S113 enables public typed browse")
-)]
 mod browse;
+mod browse_metadata;
 mod channel;
 mod chunk;
 // The types of the binary encoding (the built-ins and the recursive types) are written and
@@ -36,6 +33,7 @@ mod connection;
 mod crypto;
 mod driver;
 mod endpoint;
+mod event;
 #[expect(
     dead_code,
     reason = "generated metadata and service constructors are consumed incrementally by S89–S92"
@@ -61,6 +59,8 @@ mod service;
 #[cfg(test)]
 mod service_tests;
 mod session;
+mod structure;
+mod subscription;
 mod wire;
 mod write;
 // The framing is written and tested here; the secure channel of slice S90 is its first caller.
@@ -79,6 +79,7 @@ mod options;
 #[cfg(test)]
 #[path = "../tests/support/opcua_pki.rs"]
 mod pki;
+mod pump;
 mod read;
 mod value;
 

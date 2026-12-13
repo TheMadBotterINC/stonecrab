@@ -1,9 +1,93 @@
 # Stonecrab status and engineering handoff
 
-Updated: 2026-11-05.
+Updated: 2026-12-13.
 Implementation baseline: the commit that last modified this file
 (`git log -1 --format=%h -- STATUS.md`). Every alpha slice updates this file in
 its own commit; the slice log below records what each one landed.
+
+Stonecrab is a Rust industrial protocol client with a common connection API and
+a sensor pipeline for turning device readings into timestamped measurements.
+
+## Custom OPC UA structure writes (S120, 2026-12-13)
+
+Callers can [write a scalar structure](crates/stonecrab/docs/components/opcua.md#custom-structure-writes)
+as the first operation on a Session. The driver resolves the target's
+layout and sends named fields in declaration order. An invalid field
+rejects only its item. A lost reply leaves a transmitted write `Unknown`
+without replay. [ADR-0057](docs/adr/0057-opcua-structure-writes.md) covers
+the supported field types, metadata cache and size limits.
+
+The [local checks](docs/evidence/opcua-s120.md) passed 2,833 tests,
+603 doctests and 27 separate open62541 cases. All 13,982 handwritten
+OPC UA lines and all 76 measured branch outcomes on changed lines were
+covered. The independent structure test used an anonymous session with
+SecurityPolicy None. Protected structure writes, hardware and hosted CI
+remain unverified.
+
+Next is S121, testing transport failures and recovery on a real clock
+with Toxiproxy in front of open62541.
+
+## Custom OPC UA structure reads (S119, 2026-12-13)
+
+The opt-in driver reads a local scalar binary ExtensionObject as an ordered
+`PlcValue::Struct`. It resolves a matching type definition or legacy dictionary
+on the same Session. If neither supplies a layout, the caller gets the encoding
+ID and original bytes. See the [driver guide](crates/stonecrab/docs/components/opcua.md#custom-structure-reads)
+and [ADR-0056](docs/adr/0056-opcua-structure-reads.md) for supported fields,
+limits and error handling.
+
+The [local checks](docs/evidence/opcua-s119.md) passed 2,807 tests and
+26 separate open62541 cases, including repeated and mixed reads. All
+13,630 handwritten OPC UA lines were covered. The independent server
+supplied modern metadata and three required scalar fields. Legacy lookup,
+arrays and optional fields were verified locally with scripted or unit
+tests. Hardware and hosted CI remain unverified.
+
+## Native cyclic and event subscriptions (S118, 2026-12-13)
+
+S118 completed support for all three native subscription kinds.
+[Cyclic reports](crates/stonecrab/docs/components/opcua.md#native-cyclic-subscriptions)
+repeat the most recent sample in request order, preserving its original
+timestamps and quality. [Event subscriptions](crates/stonecrab/docs/components/opcua.md#native-event-subscriptions)
+return an ordered structure per event. Use Backpressure to keep repeated
+events for the same tag separate. Callers drive delivery through `recv()`.
+
+[ADR-0055](docs/adr/0055-opcua-cyclic-events.md) records the time and memory
+limits. The [local checks](docs/evidence/opcua-s118.md) passed 2,763 tests,
+603 doctests and 25 separate open62541 cases. Tests exercised all 334
+instrumented lines and 64 branch outcomes changed in this slice. All 12,963
+handwritten OPC UA lines were covered. The new open62541 tests used anonymous
+sessions with SecurityPolicy None. Hardware and hosted CI remain unverified.
+
+## Shared OPC UA subscriptions (S116 and S117, 2026-12-13)
+
+S116 and S117 enabled native change-of-state subscriptions.
+See the [public example](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions)
+and [ADR-0054](docs/adr/0054-opcua-shared-publish.md).
+
+Multiple receivers share one pending Publish and drive renewal while waiting.
+The driver retains per-tag refusals and counts server and local losses separately.
+Drop stops delivery and queues deletion. Use `unsubscribe_and_wait().await`
+to confirm cleanup. A lost transport ends streams with `Disconnected` and
+wakes connection watchers. The caller subscribes again on a fresh Session.
+
+Local checks passed 2,735 tests, 601 doctests and 23 separate open62541 tests.
+All 954 instrumented lines changed since S115 were covered. All seven components
+requiring 100% line coverage met it. Transport reached 98.67% and testkit reached
+97.53%. The [verification record](docs/evidence/opcua-s116-s117.md) gives the
+test boundaries. No physical device, hosted CI or release is claimed.
+
+## Public typed browse and hardware-free acquisition (S113–S115, 2026-12-13)
+
+S113 added public typed browse with batched variable metadata and child-first
+filtering. S114 added the native queue and S115 verified the first dedicated
+Session against open62541. See the [original checks](docs/evidence/opcua-s113-s115.md).
+
+Run `mise run factory` with Docker Compose to exercise Modbus TCP, RTU over TCP
+and OPC UA against a [six-device virtual factory](interop/factory/README.md).
+The tests check all 19 measurements through both sensor faults and a lost
+connection. Uncertain OPC UA values and status fields retain their quality after
+scaling. The offline profile validator runs without a server.
 
 ## OPC UA browse walk (S112, 2026-11-05)
 

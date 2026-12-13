@@ -7,8 +7,8 @@ interop-opcua` build it, run the checks below against it and keep the evidence. 
 `mise run interop`, which stays the Modbus TCP peers, until the peer has proved stable. S90 adds an ignored Stonecrab channel test: HEL/ACK, policy-None OPN Issue,
 CLO without awaiting a response, and request/sequence counter handoff to the lane.
 S91/S92 also verify public anonymous None session connect/read/close. S105 adds an OPN-only
-Basic256Sha256 SIGN and SIGN_ENCRYPT probe with ephemeral client/server PKI. All ten
-selected Stonecrab tests run; this does not claim a secure session or protected Read.
+Basic256Sha256 SIGN and SIGN_ENCRYPT probe with ephemeral client/server PKI. Later
+checks cover secure sessions, protected reads and writes, browse and subscriptions.
 The harness exports STONECRAB_INTEROP_OPEN62541_PKI_DIR only for the duration of the run.
 
 ## First-party statement and provenance
@@ -70,7 +70,8 @@ namespace URI). Everything is below the object `ns=1;s=Interop`, with string nod
 | `large/Int32_4000`, `large/Int32_10000` | 16 KB and 40 KB arrays of 0..N-1, to cross chunk boundaries (the 40 KB one does not fit the small limits and is answered `BadResponseTooLarge`) |
 | `matrix/Int32_2x3`, `matrix/Double_2x2x2` | value rank 2 and 3 with their dimensions |
 | `counter` | UInt32, plus one every second |
-| `structure` | an ExtensionObject of the custom structure `Reading { UInt32 Id; Double Value; String Label }` (type `ns=1;i=5001`, binary encoding `ns=1;i=5002`), value 42, 0.25, "sample" |
+| `structure` | a read-only ExtensionObject of type `Reading` (type `ns=1;i=5001`, binary encoding `ns=1;i=5002`) with `Id` 42 (UInt32), `Value` 0.25 (Double) and `Label` "sample" (String) |
+| `writable/structure` | a separate read-write `Reading` initialized to the same values |
 | `events/Source` | an event source (BaseEventType, severity 500, message `tick N`, every 2000 ms; `OPCUA_EVENT_PERIOD_MS`); also an event source of the Server object |
 | `events/Fire` | a method with no arguments that fires one more event |
 
@@ -170,17 +171,18 @@ Aes128Sha256RsaOaep and Basic256Sha256.
 ## Checks
 
 `check.sh` runs inside the image (`docker run --rm stonecrab-interop-open62541:local check`)
-with open62541's own client (`client_check.c`): it starts servers from the container's fresh
-PKI and checks, one line each,
+with open62541's own client (`client_check.c`). It starts servers from the
+container's fresh PKI and reports one line per check.
 
 - reads of `counter` with None, and with Basic256Sha256 (Sign and SignAndEncrypt),
-  Aes128Sha256RsaOaep and Aes256Sha256RsaPss, and with the user name and X.509 tokens;
-- refusals: an untrusted client certificate, an X.509 token not in the user list, a client that
+  Aes128Sha256RsaOaep and Aes256Sha256RsaPss, and with the user name and X.509 tokens
+- refusals for an untrusted client certificate, an X.509 token outside the user list, a client that
   trusts another certificate than the server's, and, on a server started with an empty
-  trust list, the client certificate that is otherwise trusted (`BadSecurityChecksFailed`);
-- the test namespace: sample values, dimensions, the structure's encoding, a write and a
-  refused write, events arriving, 16 KB and 40 KB reads with and without the small limits;
-- the three answers above; and `GetEndpoints` and `FindServers` with another advertised host.
+  trust list, the client certificate that is otherwise trusted (`BadSecurityChecksFailed`)
+- sample values, dimensions, the structure's encoding, accepted and refused writes
+  of Int32 and Reading, event delivery and 16 KB and 40 KB reads with and without
+  the small limits
+- the three answers above and `GetEndpoints` and `FindServers` with another advertised host
 
 ## Build and run
 
@@ -222,8 +224,7 @@ a few minutes natively and longer under emulation.
 `interop.sh tests` runs the ignored unit test
 `opcua::channel::tests::opcua_interop_peer_answers_hello_and_opens_a_none_channel`.
 S91 also runs `opcua::session::tests::opcua_interop_connects_and_closes_with_policy_none`
-through the public driver/registry API. The nextest filter must select exactly seven tests
-(`EXPECTED_TESTS=7`). `run` and hosted CI
+through the public driver/registry API. `run` and hosted CI
 execute it after the in-image checks and PKI step and retain `nextest.txt` beside the
 existing image identity/check/server evidence. The script supplies
 `STONECRAB_INTEROP_OPEN62541=opcua://127.0.0.1:<port>?security-policy=NONE`.
@@ -251,11 +252,10 @@ existing server image and test namespace are unchanged.
 
 
 S95 adds `opcua::connection::tests::opcua_interop_reads_every_builtin_scalar_array_and_matrix_node`.
-A single public Read under 8192-byte buffers verifies 18 supported built-in scalars, four
-arrays, 2D/3D matrices and every element of the 4000/10000-element arrays. The same batch
-requires six named per-item refusals (ByteString, ExpandedNodeId, LocalizedText, DataValue,
-DiagnosticInfo and custom ExtensionObject) without losing mapped items. ByteString and
-LocalizedText remain S98; custom structure mapping remains later. Session close follows.
+The original public Read under 8192-byte buffers verified 18 supported built-in scalars,
+four arrays, 2D/3D matrices and every element of the 4000/10000-element arrays.
+It isolated six unsupported items. S98 added `ByteString` and `LocalizedText`
+to the expected values. S119 also expects a custom structure.
 
 S96 adds `opcua::endpoint::tests::opcua_interop_get_endpoints_lists_the_independent_servers_policies`.
 An explicit private None-channel discovery probe checks exactly seven EndpointDescriptions:
@@ -268,9 +268,9 @@ when invoked from run_all's shell conditional; it cannot mask a test failure.
 
 S98 adds `opcua::connection::tests::opcua_interop_reads_bytes_localized_text_and_both_timestamps`.
 Public Read verifies ByteString's exact 00/01/FE/FF bytes, separate LocalizedText text/locale,
-Good item status, and independently present source/server timestamps. The existing 32-tag
-extended-value test now has 28 mapped results and four named deferred-kind errors;
-ByteString/LocalizedText join its mapped results. The server namespace and policy-None
+Good item status, and independently present source/server timestamps. At S98 the 32-tag
+extended-value test had 28 mapped results and four named deferred-kind errors.
+The server namespace and policy-None
 connection flow are unchanged. No secure identity, native subscription or custom schema
 mapping is claimed by this probe.
 
@@ -307,7 +307,7 @@ sizes and sequence wrap remain independently UNVERIFIED.
 
 ### S107 remaining policies
 
-The gate selects exactly 14 tests. Separate public-driver tests exercise
+The S107 gate selected 14 tests. Separate public-driver tests exercise
 Aes128_Sha256_RsaOaep and Aes256_Sha256_RsaPss in SIGN and SIGN_ENCRYPT, each with
 discovery on/off, the chunked 10000-item read, write/read-back and close. Certificate,
 empty-trust and None-only-policy refusal cases run under all three modern policies.
@@ -317,7 +317,7 @@ additional PKI exports or peer processes are needed; stop removes the same tempo
 
 ### S108 protected identities
 
-The current gate selects exactly 17 tests. Public username and X.509 credentials
+The S108 gate selected 17 tests. Public username and X.509 credentials
 activate on all three modern policies in SIGN and SIGN_ENCRYPT with discovery on/off.
 Wrong passwords and untrusted user certificates return Authentication. Empty Anonymous
 and UserName userTokenSignature is accepted; X.509 uses a separate user key/proof.
@@ -351,11 +351,75 @@ failures, dropped/cancelled/concurrent renewal, full-table backpressure, close/r
 races, metadata cache reset and Unknown without replay for an in-flight write. Native
 sequence wrap and forced delayed old-token overlap remain independently UNVERIFIED.
 
-### S112 browse walk
+### Typed browse and data change checks
 
-The current gate selects exactly 21 tests. The added
-`opcua_interop_browse_walks_the_test_namespace` calls the private S112 connection
-path, walks the Interop namespace, verifies counter and scalar/Int32 nodes, and
-checks a bounded Objects walk reports truncation. Public browse capability waits
-for typed variable metadata in S113. Deterministic tests cover continuation paging,
-release and interrupted exchanges; this native case proves namespace interoperability.
+The gate selects exactly 27 tests. The S113 public browse case walks the Interop
+namespace, verifies typed addresses, access and array dimensions, then reads every
+variable through the discovered address. Unsupported wire types return per-item
+errors. A separate Objects walk checks truncation under a one-node budget.
+
+The S115 test `opcua_interop_change_of_state_subscription_reports_the_counter`
+uses the public driver to request the counter and a missing node in the
+same subscription. The missing tag must report BadNodeIdUnknown. Two successive
+counter values must increase and carry Good status and both timestamps.
+The receiver drives Publish. Closing the connection with the stream active
+requests server deletion and ends delivery without an error.
+
+The S116–S117 test `opcua_interop_three_subscriptions_on_distinct_tags_route_correctly`
+uses `Connection::subscribe` three times on one anonymous None Session. The test receives the
+first values in reverse creation order and checks tag, type, status and timestamps.
+It drops the middle stream (`scalar/Int32`) and concurrently receives increasing
+`counter` and `ServerStatus.CurrentTime` values past the requested two-second
+channel lifetime. Only the receivers drive renewal during that interval.
+
+The test then awaits `unsubscribe_and_wait()` on both survivors. A direct Publish
+on the same Session must return `BadNoSubscription` before CloseSession. This checks
+that the peer released all three subscriptions, including the dropped stream.
+
+S118 exercises the public `Connection::subscribe` API on two further anonymous
+None sessions. `opcua_interop_cyclic_rereports_a_constant_node` requests a
+250 ms cycle and receives the same immutable Int32 four times with its original
+status and timestamps. `opcua_interop_event_subscription_receives_the_test_event`
+selects `Severity` before `Message` on `events/Source`. It checks both fields
+in that order on two events, including severity 500, locale `en-US` and increasing
+`tick N` messages. Both tests await subscription deletion before closing.
+
+### S119 custom structure reads
+
+The S119 run passed all 26 tests selected at the time against open62541 v1.5.9.
+`opcua_interop_reads_the_custom_structure` read `ns=1;s=structure` twice on
+one anonymous None session. The driver resolved `Reading` via the type's
+`DataTypeDefinition`. Both reads returned an ordered `PlcValue::Struct` with
+`Id` 42 (`UInt32`), `Value` 0.25 (`Double`) and `Label` `sample` (`String`),
+Good status and both source and server timestamps. The 32-tag batch also
+returned this structure alongside 28 other supported values. Only
+`ExpandedNodeId`, `DataValue` and `DiagnosticInfo` returned per-item
+`Unsupported` errors.
+
+The browse test checks a separate boundary. A variable with a custom type can
+report `Unsupported(Operation::Browse)` for its metadata and still provide a
+usable address for `Connection::read`. The peer's `Reading` has three required
+scalar fields. Scripted tests check the number of metadata requests, the
+legacy dictionary fallback and missing definitions. Decoder and dictionary
+unit tests exercise optional masks and one-dimensional array members.
+
+### S120 custom structure writes
+
+All 27 selected Rust tests and the native peer check passed locally against
+open62541 v1.5.9. In `opcua_interop_custom_structure_write_then_read_round_trips`,
+the first public operation on a fresh anonymous None session with
+`access=read-write` was a write to both `Reading` nodes. The request supplied
+the fields in reverse order. The driver used `DataTypeDefinition`, received
+Good for `writable/structure` and rejected `structure` locally with
+`AccessDenied`. Readback confirmed that only the writable node changed,
+returning `Id` 73, `Value` -3.5 and `Label` `updated 水` in declaration order.
+The test restored the original value and verified it with another read.
+
+The in-image C client independently sent the encoded ExtensionObject back
+unchanged with `--write-back`. It received Good on `writable/structure` and
+BadUserAccessDenied on `structure`. Both reads retained the original binary
+encoding ID.
+
+The live structure test covered three required scalar fields. Scripted peers
+exercised legacy lookup, optional string presence and lost replies. This run
+did not exercise structure writes on protected channels or physical hardware.

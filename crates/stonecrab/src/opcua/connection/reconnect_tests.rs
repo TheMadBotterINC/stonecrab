@@ -79,7 +79,7 @@ fn opcua_transport_loss_sets_reconnecting_and_the_next_read_repeats_the_handshak
             next_at: failed_at + Duration::from_millis(5)
         }
     );
-    connection.observe_failure();
+    connection.lifecycle.observe_failure();
     assert_eq!(rig.factory.opens().len(), 1);
     let mut next = connection.read(next_read(&connection));
     assert!(
@@ -548,7 +548,7 @@ fn opcua_reconnect_state_watchers_wake_after_releasing_the_current_session_lock(
             self.wake_by_ref();
         }
         fn wake_by_ref(self: &Arc<Self>) {
-            assert!(self.connection.session.try_lock().is_ok());
+            assert!(self.connection.lifecycle.session.try_lock().is_ok());
             self.wakes.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -716,6 +716,7 @@ fn opcua_a_late_lifecycle_update_cannot_overwrite_a_terminal_state() {
     block_on_with(&rig.clock, connection.close()).unwrap();
     assert!(
         connection
+            .lifecycle
             .state
             .replace_if(
                 ConnectionState::Reconnecting {
@@ -727,4 +728,41 @@ fn opcua_a_late_lifecycle_update_cannot_overwrite_a_terminal_state() {
             .is_empty()
     );
     assert_eq!(connection.state(), ConnectionState::Closed);
+}
+
+#[test]
+fn opcua_a_lost_publish_wakes_the_observer_on_each_replacement_session() {
+    let rig = Rig::new();
+    let connection = connect(&rig, policy(), Duration::from_millis(10));
+    replacement(&rig);
+    for attempt in 1..=2 {
+        let request = crate::SubscribeRequest::builder(
+            connection.limits(),
+            crate::SubscriptionKind::ChangeOfState,
+            crate::QueuePolicy::Backpressure,
+        )
+        .tag(tag("missing", 65535))
+        .tag(tag("value", 42))
+        .build()
+        .unwrap();
+        let mut stream = block_on_with(&rig.clock, connection.subscribe(request)).unwrap();
+        let watch = connection.watch_state();
+        assert_eq!(watch.current(), ConnectionState::Connected);
+        let mut changed = watch.changed();
+        let wake = crate::testkit::CountingWaker::new();
+        assert!(crate::testkit::poll_once_with(&mut changed, &wake.waker()).is_pending());
+        rig.device.disconnect();
+        assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+        assert_eq!(stream.end_reason(), Some(ErrorKind::Disconnected));
+        assert_eq!(wake.count(), 1);
+        block_on_with(&rig.clock, changed).unwrap();
+        assert_eq!(
+            watch.current(),
+            ConnectionState::Reconnecting {
+                attempt: 1,
+                next_at: rig.clock.now() + Duration::from_millis(5),
+            }
+        );
+        assert_eq!(rig.factory.opens().len(), attempt);
+    }
 }

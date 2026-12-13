@@ -1,4 +1,4 @@
-# S112 / ADR-0050: the pinned connection, read, write and browse service closure.
+# S119 / ADR-0034: pinned services and custom structure metadata.
 protocol = "opcua"
 output = "crates/stonecrab/src/opcua"
 support_module = "crate::codec"
@@ -7,7 +7,8 @@ depth = "crate::opcua::codec::Depth"
 types = [
   "ExtensionObjectDefinition", "ApplicationType", "MessageSecurityMode",
   "SecurityTokenRequestType", "TimestampsToReturn", "UserTokenType",
-  "OpcuaStatusCode", "AttributeId", "BrowseDirection", "NodeClass",
+  "OpcuaStatusCode", "AttributeId", "BrowseDirection", "NodeClass", "MonitoringMode",
+  "FilterOperator", "StructureType",
 ]
 
 [cases]
@@ -22,7 +23,21 @@ ExtensionObjectDefinition = [
   "WriteValue", "WriteRequest", "WriteResponse",
   "ViewDescription", "BrowseDescription", "ReferenceDescription", "BrowseResult",
   "BrowseRequest", "BrowseResponse", "BrowseNextRequest", "BrowseNextResponse",
+  "MonitoringParameters", "MonitoredItemCreateRequest", "MonitoredItemCreateResult",
+  "CreateMonitoredItemsRequest", "CreateMonitoredItemsResponse",
+  "CreateSubscriptionRequest", "CreateSubscriptionResponse",
+  "NotificationMessage", "MonitoredItemNotification", "DataChangeNotification",
+  "StatusChangeNotification", "SubscriptionAcknowledgement", "PublishRequest", "PublishResponse",
+  "DeleteSubscriptionsRequest", "DeleteSubscriptionsResponse",
+  "SimpleAttributeOperand", "ElementOperand", "LiteralOperand",
+  "ContentFilterElement", "ContentFilter", "EventFilter",
+  "EventFieldList", "EventNotificationList",
+  "StructureDefinition", "StructureField",
 ]
+
+# Match PlcStruct::MAX_FIELDS before decoding the metadata vector.
+[array_limits]
+StructureField = 1024
 
 [external]
 PascalString = "crate::opcua::codec::UaString"

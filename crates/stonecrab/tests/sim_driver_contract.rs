@@ -188,6 +188,37 @@ mod tests {
         }
     }
 
+    // covers: SPEC mandatory-failure-cases / unsupported capability
+    #[test]
+    fn simulator_refuses_native_sampling_before_polling() {
+        use stonecrab::{QueuePolicy, SubscribeOptions, SubscribeRequest, SubscriptionKind};
+
+        let bench = Bench::new(Duration::ZERO);
+        let connection = bench.connect();
+        let request = SubscribeRequest::builder(
+            connection.limits(),
+            SubscriptionKind::ChangeOfState,
+            QueuePolicy::DropOldest,
+        )
+        .tag_with_options(
+            temperature(),
+            SubscribeOptions::default().with_sampling_interval(Duration::ZERO),
+        )
+        .build()
+        .expect("valid native request");
+        let error = failure(bench.run(connection.subscribe(request)));
+        assert_eq!(error.kind(), ErrorKind::Unsupported(Operation::Subscribe));
+        assert_diagnostics(
+            &error,
+            Operation::Subscribe,
+            ConnectionState::Connected,
+            FailureCategory::Validation,
+        );
+        assert_eq!(bench.reads(), 0);
+        assert_eq!(bench.clock.sleeper_count(), 0);
+        bench.run(connection.close()).expect("close");
+    }
+
     // ---- registry -------------------------------------------------------------------
 
     // covers: ALPHA_PLAN S11a / registry registration and lookup

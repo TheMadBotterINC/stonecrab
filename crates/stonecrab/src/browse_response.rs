@@ -1,6 +1,7 @@
 use std::num::NonZeroUsize;
 use std::time::Instant;
 
+use crate::browse_request::BrowseFilter;
 use crate::{BrowseNode, BrowseRequest, ErrorKind, ItemError, PlcError, Result, TagId};
 
 /// A single named query's flat node list or typed refusal, with explicit truncation.
@@ -94,6 +95,7 @@ impl BrowseResponse {
             items: Vec::new(),
             nodes: 0,
             max_nodes: request.max_nodes(),
+            filter: request.filter().cloned(),
             started_at,
             finished_at,
             error: (finished_at < started_at).then(|| {
@@ -149,6 +151,7 @@ pub struct BrowseResponseBuilder {
     items: Vec<(usize, BrowseResult)>,
     nodes: usize,
     max_nodes: NonZeroUsize,
+    filter: Option<BrowseFilter>,
     started_at: Instant,
     finished_at: Instant,
     error: Option<PlcError>,
@@ -233,10 +236,44 @@ impl BrowseResponseBuilder {
             ));
         }
         self.items.sort_unstable_by_key(|(position, _)| *position);
+        if let Some(filter) = self.filter {
+            for (_, item) in &mut self.items {
+                if let Ok(nodes) = &mut item.outcome {
+                    retain_subtrees(nodes, &filter);
+                }
+            }
+        }
         Ok(BrowseResponse {
             items: self.items.into_iter().map(|(_, item)| item).collect(),
             started_at: self.started_at,
             finished_at: self.finished_at,
         })
     }
+}
+
+/// Every parent precedes its children, so the reverse order is child-first.
+/// A missing new index propagates a rejected ancestor to all its descendants.
+fn retain_subtrees(nodes: &mut Vec<BrowseNode>, filter: &BrowseFilter) {
+    let mut decisions: Vec<_> = nodes
+        .iter()
+        .rev()
+        .map(|node| filter.accepts(node))
+        .collect();
+    let mut remap = Vec::with_capacity(nodes.len());
+    let mut retained = Vec::with_capacity(nodes.len());
+    for mut node in nodes.drain(..) {
+        let mut keep = decisions.pop().unwrap_or_default();
+        if let Some(parent) = node.parent() {
+            if let Some(&Some(index)) = remap.get(parent) {
+                node = node.with_parent(index);
+            } else {
+                keep = false;
+            }
+        }
+        remap.push(keep.then_some(retained.len()));
+        if keep {
+            retained.push(node);
+        }
+    }
+    *nodes = retained;
 }

@@ -4,12 +4,11 @@ in neither `default` nor `full`, as `tls` is (decision E17, ADR-0034), and it ne
 `transport` feature. The module is being built in slices (milestone M3, ADR-0034). It currently has the
 address grammar, public `OpcuaDriver`, binary codecs, generated services, TCP framing,
 None and the three modern RSA policies for channel/session setup and a bounded request lane. End-to-end scalar Read is available since S92; S95 adds extended values, arrays and matrices.
-The 23 pinned upstream vectors introduced by S93 now have 17 byte-exact round-trips,
-one existing numeric `NodeId` canonicalization and five exact disabled-service refusals
-(S100 enables the two write bodies).
-The notification envelope round-trip preserves an opaque body; full service/type support
-remains its later slices. The independent XML adapter and fixtures are repository-only;
-no runtime behavior changes in S93.
+All 23 pinned upstream codec vectors introduced in S93 now round-trip. There are
+22 byte-exact matches and one canonical numeric `NodeId` in a Read. The codec handles
+data changes, status changes, `EventFilter`, `EventNotificationList` and custom
+structure definitions. The upstream XML fixture adapter is repository-only.
+The driver uses `roxmltree` for legacy binary type dictionaries.
 S94 adds bounded MSG splitting/reassembly under the existing request lane. A large request
 is preflighted before any bytes are sent, C/F chunks keep their request id and advance
 sequence numbers, and a peer ABORT fails only its request with the exact status. Partial
@@ -28,18 +27,24 @@ socket and starts no discovery.
 | Built-in types of the binary encoding: String, `ByteString`, Guid, `DateTime`, `StatusCode`, `NodeId`, `ExpandedNodeId`, `QualifiedName`, `LocalizedText` (crate-private) | build-tested |
 | Recursive and open types of the binary encoding: Variant (25 types, arrays, dimensions), `DataValue`, `DiagnosticInfo`, the `ExtensionObject` envelope with Raw, Xml and Null bodies, bounded in depth and in array counts (crate-private) | build-tested |
 | TCP framing: the 8-byte header, HEL, ACK, ERR, OPN, CLO and MSG bodies, the asymmetric header of policy None, the symmetric and sequence headers, and a bounded chunk `Framer` (crate-private) | build-tested |
-| Generated 37-case connection/read/write/discovery/identity/browse service bodies and 274 status names; Known `ExtensionObject` dispatch (crate-private) | build-tested |
+| Generated codec with 63 service and nested body cases, including subscription filters, notifications, `StructureDefinition` and `StructureField`, and 274 status names (crate-private) | build-tested |
 | Bounded service exchange lane: correlation, sender priority, headers, sequence/channel/token checks, ERR and `ServiceFault` (crate-private) | build-tested |
 | Policy-None HEL/ACK, OPN Issue, CLO and counter handoff (crate-private) | interoperability-tested with open62541 |
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
+| Scalar binary custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
+| Scalar custom structure writes and readback via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required fields on an anonymous None session |
+| Legacy dictionary reads and writes, cache reuse, optional string presence and lost write replies | simulator-tested against a scripted server |
+| One-dimensional array members in custom structures | build-tested with encoder, decoder and dictionary unit tests |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
-| Browse, subscriptions | planned |
+| Typed browse and readback | interoperability-tested with open62541 |
+| Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
+| Native cyclic and event subscriptions | interoperability-tested locally with open62541 v1.5.9 on anonymous None sessions. Cyclic reports preserved the timestamps of a constant value. Events returned `Severity` followed by a localized `Message`. |
 | Bounded PEM client key loading (RSA PKCS#8), certificate chain/thumbprint and SAN application URI | build-tested |
 | Asymmetric OPN signing/encryption and remote-key binding (crate-private) | interoperability-tested with open62541 for all three modern policies |
 | Server trust preparation: explicit opt-out, PEM/DER store, constant-time pin and fail-closed verifier (crate-private) | build-tested |
 | All three modern policies in SIGN/`SIGN_ENCRYPT`, secure discovery and session certificate proofs | interoperability-tested with open62541 |
-| Protected user tokens and renewal | planned |
+| Protected user tokens and renewal | interoperability-tested with open62541 |
 | Independent-server scalar Read interoperability | verified with open62541 |
 | Hardware verification | planned |
 
@@ -51,16 +56,11 @@ have hand-written byte vectors in their unit tests, property tests and the fuzz 
 The framing has hand-written byte vectors for each message type, property tests and the fuzz
 target `fuzz_opcua_frame`; the size of a message is tested at the receive buffer and one byte
 past it.
-No parity claim above `planned` is made for the rest of the OPC UA record,
-[`docs/parity/opcua.md`](https://github.com/TheMadBotterINC/stonecrab/blob/master/docs/parity/opcua.md);
-the rows marked `implemented` there (the `OPCUA-ADDR-*` rows, `OPCUA-QUIRK-BINARY-ID`, the
-divergences `OPCUA-DIV-NAMESPACE-RANGE`, `OPCUA-DIV-BINARY-ID` and
-`OPCUA-DIV-ADDRESS-ESCAPES`, and the connection string rows `OPCUA-CFG-SECURITY-POLICY`,
-`OPCUA-CFG-MESSAGE-SECURITY`, `OPCUA-CFG-FRAMEWORK`, `OPCUA-CFG-UNKNOWN`,
-`OPCUA-DIV-UNKNOWN-KEYS`, `OPCUA-TRANSPORT-TCP`, `OPCUA-TRANSPORT-ENDPOINT-URL`,
-`OPCUA-TRANSPORT-PORT`, `OPCUA-QUIRK-INET-PATTERN` and `OPCUA-QUIRK-TLS-NAMES`, and the
-framing rows `OPCUA-WIRE-HEADER`, `OPCUA-WIRE-MESSAGE-TYPES`, `OPCUA-WIRE-OPEN-HEADER` and
-`OPCUA-QUIRK-CODEC-RHE`) are the ones that have a claim.
+
+The [OPC UA parity record](https://github.com/TheMadBotterINC/stonecrab/blob/master/docs/parity/opcua.md)
+lists the implemented operations, their tests, known differences from PLC4X
+and the remaining work. The table above distinguishes local codec checks
+from interoperability with an independent server.
 
 ## Address syntax
 ```rust
@@ -122,10 +122,36 @@ assert_eq!(start.namespace(), 2);
 # Ok::<(), stonecrab::PlcError>(())
 ```
 A browse query is the address of the node to start from; an empty or blank query, or `**`,
-means the Objects folder, `ns=0;i=85`. S112 implements and tests the private iterative
-Browse/BrowseNext walk, continuation cleanup, limits and per-node status. Public
-`Connection::browse` remains Unsupported until S113 adds typed variable metadata;
-`Capabilities.browse` remains false.
+means the Objects folder, `ns=0;i=85`. The driver advertises
+`Capabilities.browse`. It walks forward hierarchical references on one session.
+Each query returns a flat list with parent indices, per-node errors and a
+truncation flag. A refused start node fails just its query.
+
+```rust
+use stonecrab::{BrowseRequest, BrowseResponse, Connection, Result, TagId};
+
+async fn browse(connection: &dyn Connection) -> Result<BrowseResponse> {
+    let request = BrowseRequest::builder(connection.limits())
+        .query(TagId::new("machines")?, "ns=2;s=plant")
+        .filter(|node| node.name() != "Diagnostics")
+        .build()?;
+    connection.browse(request).await
+}
+```
+
+Use `Tag::new(id, Arc::clone(node.address()))` to read a variable. Uncached
+variables at each level share batched attribute reads. Options include
+`node-class`, `browse-name` and, when known, `data-type`. A missing or empty
+display name falls back to the browse name. A built-in with no matching suffix
+keeps its numeric type identifier. For a custom type, browse can return
+`Unsupported(Operation::Browse)` on that node. You can still pass its address
+to `Connection::read` to resolve a scalar binary structure.
+Access flags reflect the server's `AccessLevel`. Writes still need an
+explicit read-write connection. For whole-array writes use the unsuffixed
+address because a typed whole-node hint describes the element type.
+
+Filtering runs after the full bounded walk. A rejected node removes its
+descendants too, so retain folders when filtering for readable variables.
 
 ## Connection string
 The string the driver will take, parsed since slice S84 but not yet reachable: the parser is
@@ -160,7 +186,10 @@ opcua:tcp://[2001:db8::10]:4840/ua/server
 - `browse-max-references-per-node`, `browse-max-total-nodes` and `browse-max-depth`
   accept decimal `UInt32` values with defaults 65536, 1000000 and 64. Zero removes that
   protocol ceiling only; the finite core response budget, deadline and cancellation
-  remain effective. These configure the private S112 walk; public typed browse is S113.
+  remain effective. These limits also apply when filtering.
+- `subscription-queue-size` accepts a decimal `UInt32` and defaults to 1. This is the
+  server queue for a monitored item. It is independent of the local receiver queue.
+  A per-tag `SubscribeOptions::with_server_queue_size` overrides this default.
 - Every other key is `InvalidConfig`, and so is a key written twice. That includes the keys
   the framework fills (`protocol-code`, `transport-code`, `transport-config`), the
   credentials a connection string must not carry (`username`, `password`; they arrive in
@@ -250,21 +279,215 @@ and 7.1) that the secure channel of slice S90 will drive through a `FramedTransp
 ## Generated service bodies
 Since S88, the uniform service layer is generated from the three pinned PLC4X models
 under `upstream/mspec/opcua/`. The production output is private to this crate. There are
-22 enabled cases covering channel/session setup and Read, with first-party positive and
-negative vectors under `fixtures/opcua/services`, deterministic regeneration and the
+63 enabled cases including subscription setup, event filters, Publish, status changes,
+deletion, `StructureDefinition` and `StructureField`, with first-party positive and negative vectors under
+`fixtures/opcua/services`, deterministic regeneration and the
 `fuzz_opcua_service` target. Generated code has vector coverage; all handwritten OPC UA
 code keeps its 100% line coverage floor.
 
 A local namespace-zero binary `ExtensionObject` with a recognized encoding id becomes a
 Known body, bounded by its declared byte slice and the shared 64-entry recursion budget.
-Disabled, unknown and custom identifiers retain Raw bytes. Invalid fields in a recognized
-body and trailing bytes fail; they cannot silently become Raw. Known-body serialization
+Disabled, unknown and custom identifiers retain Raw bytes at the codec boundary.
+For a custom scalar, the read path can then resolve its definition.
+The decoder maps the standard binary encoding IDs 122 (`StructureDefinition`)
+and 14844 (`StructureField`) to the pinned model's cases 101 and 103 during
+dispatch. The original encoding IDs stay in the envelope.
+Invalid fields or trailing bytes in a recognized body are errors. Known-body serialization
 and length measurement use a bounded temporary encoding of at most 16 MiB. Private
 constructors must pair each Known body with its matching encoding id.
 
 `StatusCode` keeps its exact number and can name the 274 generated known values; an
-unrecognized number has no invented name. This adds codec support only. Network services
-and independent-server evidence remain planned for later slices.
+unrecognized number has no invented name.
+
+## Native change-of-state subscriptions
+
+`Connection::subscribe` creates one server subscription per request. Choose
+`SubscriptionKind::ChangeOfState` for the initial value and subsequent data
+changes. Cyclic and event requests use the same native subscription mechanism.
+Choose a local `QueuePolicy` for each request.
+
+This example waits for one change on an existing OPC UA connection and then
+requests server cleanup. A receiver can wait indefinitely on an unchanged tag.
+
+```rust
+use std::time::Duration;
+use stonecrab::{
+    Connection, QueuePolicy, Result, SubscribeOptions, SubscribeRequest, SubscriptionKind, Tag,
+};
+
+async fn observe_one(connection: &dyn Connection, tag: Tag) -> Result<()> {
+    let options = SubscribeOptions::default()
+        .with_sampling_interval(Duration::from_millis(250))
+        .with_server_queue_size(4);
+    let request = SubscribeRequest::builder(
+        connection.limits(),
+        SubscriptionKind::ChangeOfState,
+        QueuePolicy::Backpressure,
+    )
+    .tag_with_options(tag, options)
+    .build()?;
+    let mut stream = connection.subscribe(request).await?;
+    for (id, error) in stream.refused() {
+        eprintln!("Tag {} was refused with {:?}", id.as_str(), error.kind());
+    }
+    if let Some(item) = stream.recv().await? {
+        println!("{} = {:?}", item.tag().as_str(), item.outcome());
+    } else if let Some(reason) = stream.end_reason() {
+        eprintln!("Subscription ended with {reason:?}");
+    }
+    let loss = stream.unsubscribe_and_wait().await?;
+    println!("Loss counters {loss:?}");
+    Ok(())
+}
+```
+
+The driver requests the fastest explicit sampling interval in the batch,
+defaulting to 1000 ms. The server can revise the publishing interval. A tag
+without an explicit sampling interval uses that revision for a queue of one.
+Larger server queues request the fastest available sampling by default.
+The driver uses Reporting mode, discards the oldest server sample on overflow
+and sends no data change filter. `stream.interval()` is `None` for native delivery.
+
+Check `refused()` even after successful setup. Each rejected tag retains its
+protocol status. Accepted tags continue to deliver `ReadItem` values with
+quality and available source and server timestamps. When every tag is refused,
+the driver deletes the server subscription and the stream ends without events.
+
+## Native cyclic subscriptions
+
+`SubscriptionKind::Cyclic(period)` sets one positive reporting period for all
+tags in the request. The server sends changes. At each tick, Stonecrab emits
+one batch in request order, skipping tags until their first sample arrives.
+Each call to `recv()` yields one `ReadItem` from the batch. Repeating a sample
+preserves its quality, local receipt time and any source and server timestamps.
+
+The requested publishing interval is the shortest of the reporting period and
+all explicit sampling intervals. The server can revise its publishing interval.
+The local reporting period stays fixed. While the Session and pending Publish
+are still valid, a late caller gets the latest batch and `loss().skipped`
+counts missed ticks once samples are available. If a Publish times out, the
+shared streams end with `Timeout`. A cached value cannot mask that failure.
+
+Allow space for one latest sample per accepted tag, one batch waiting for
+queue space and any queued items. The receive buffer limit applies to wire
+input. Samples retained across several replies can collectively exceed that
+limit. For large arrays or byte strings, limit the tag count and queue size.
+
+This example requests 250 ms sampling and reports the latest value every second.
+
+```rust
+use std::time::Duration;
+use stonecrab::{
+    Connection, QueuePolicy, Result, SubscribeOptions, SubscribeRequest, SubscriptionKind, Tag,
+};
+
+async fn report_three(connection: &dyn Connection, tag: Tag) -> Result<()> {
+    let sampling = SubscribeOptions::default().with_sampling_interval(Duration::from_millis(250));
+    let request = SubscribeRequest::builder(
+        connection.limits(),
+        SubscriptionKind::Cyclic(Duration::from_secs(1)),
+        QueuePolicy::Backpressure,
+    )
+    .tag_with_options(tag, sampling)
+    .build()?;
+    let mut stream = connection.subscribe(request).await?;
+    for _ in 0..3 {
+        let Some(item) = stream.recv().await? else {
+            break;
+        };
+        println!("{:?} sampled at {:?}", item.outcome(), item.sampled_at());
+    }
+    let loss = stream.unsubscribe_and_wait().await?;
+    println!("Skipped {} ticks", loss.skipped);
+    Ok(())
+}
+```
+
+## Native event subscriptions
+
+Use `SubscriptionKind::Event` on an event source. Stonecrab monitors
+`EventNotifier` (attribute 12) with a zero sampling interval. The filter selects
+named properties of `BaseEventType` in namespace zero, without a where clause.
+Each tag needs at least one field. Select fields in order with
+`with_event_field` or write the keys in the address, for example
+`ns=1;s=events/Source|Severity=1,Message=1`. Only the keys select fields.
+Both forms may be combined if their field names and order match. Empty or
+conflicting selections and index ranges fail with `InvalidConfig` before I/O.
+Field names across the request must fit `max_buffered_bytes`.
+
+This example takes a source tag and requests severity followed by a localized
+message. `Backpressure` keeps consecutive events for the same tag distinct.
+
+```rust
+use stonecrab::{
+    Connection, PlcValue, QueuePolicy, Result, SubscribeOptions, SubscribeRequest,
+    SubscriptionKind, Tag,
+};
+
+async fn next_alarm(connection: &dyn Connection, source: Tag) -> Result<()> {
+    let fields = SubscribeOptions::default()
+        .with_event_field("Severity")?
+        .with_event_field("Message")?;
+    let request = SubscribeRequest::builder(
+        connection.limits(),
+        SubscriptionKind::Event,
+        QueuePolicy::Backpressure,
+    )
+    .tag_with_options(source, fields)
+    .build()?;
+    let mut stream = connection.subscribe(request).await?;
+    if let Some(item) = stream.recv().await? {
+        match item.outcome() {
+            Ok(PlcValue::Struct(event)) => {
+                println!("{:?} {:?}", event.get("Severity"), event.get("Message"));
+            }
+            other => eprintln!("Unexpected event result {other:?}"),
+        }
+    }
+    let loss = stream.unsubscribe_and_wait().await?;
+    println!("Loss counters {loss:?}");
+    Ok(())
+}
+```
+
+Each `EventFieldList` becomes a separate item, even when one Publish contains
+several events for the same tag. Values map by position into an ordered
+`PlcValue::Struct`. A field count mismatch produces `MalformedData` on that
+item and subsequent events still arrive. Event fields carry no event-wide
+status or timestamps. Select `Time` explicitly to receive it as a field.
+The local queue policy still applies, so `CoalesceLatest` can replace pending
+events for the same tag.
+
+## Subscription scheduling and limits
+
+Keep polling `recv()` while you need updates. One outstanding Publish request
+serves all subscriptions on a session. Waiting receivers drive delivery and
+channel renewal without a background task. A reply goes to the stream named by
+the server's subscription ID. Acknowledgements cover received notification
+sequences only. Keep-alives produce no events. The subscription timeout hint
+uses ten times the shortest active revised publishing interval.
+
+Set `max_pending_requests` to at least two to leave room for foreground
+operations during Publish. `max_items_per_request` bounds both the tags in
+one request and the number of subscriptions on a session, including setup and
+pending deletion. `max_queued_events` bounds each local queue independently.
+`CoalesceLatest` requires at least one queue slot per requested tag.
+Monitor `loss()` for server overflow indications, sequence gaps and unknown
+notifications as well as local drops and coalescing. Missing messages are
+counted without a Republish request.
+
+### Cleanup and recovery
+
+Dropping a stream or calling `unsubscribe()` stops local delivery immediately.
+The next session operation or active receive drives the queued server deletion.
+Use `unsubscribe_and_wait().await` to wait for cleanup. Closing the connection
+requests deletion of all remaining subscriptions.
+
+After queued events drain, `recv()` returns `None` and `end_reason()` reports
+any failure. A service fault without a subscription ID ends all streams sharing
+the affected Publish. `BadTooManyPublishRequests` maps to `Backpressure`.
+Transport loss ends active streams with `Disconnected`. A new operation can
+reconnect, but subscriptions do not transfer. Submit a fresh request to resume.
 
 ## Service exchange lane
 Since S89, an established policy-None channel can exchange services through a private,
@@ -317,7 +540,8 @@ Register `Arc::new(OpcuaDriver::new())` with `DriverRegistry`, then connect to
 `opcua://host:4840/path?security-policy=NONE` for an explicit unprotected session. The port
 is required. `Basic256Sha256` is the secure default and requires the provisioned client key
 and server certificate described below. Read and staged write are available; writes need
-read-write access. Ping, browse and subscriptions remain unsupported.
+read-write access. Typed browse and native change-of-state, cyclic and event
+subscriptions are available. Ping remains unsupported.
 
 TCP, HEL/ACK, OPN Issue, `CreateSession` and anonymous `ActivateSession` share one
 `handshake-timeout-ms` deadline (60000 by default, exposed as `Timeouts.connect`). The
@@ -342,8 +566,9 @@ this supplies no evidence for secure policies, renewal or hardware.
 
 ## Read values
 
-`Connection::read` sends one service request for all tags, with `maxAge=0` and both
-source/server timestamps requested. Results remain in tag order; a result-count mismatch
+`Connection::read` requests the values for all tags in one batch with `maxAge=0`
+and both source and server timestamps. An uncached custom structure can require
+additional metadata requests. Results remain in tag order. A result-count mismatch
 is `MalformedData` for the whole call. Any standard attribute id and `IndexRange` are sent
 as configured. Scalars map by their wire type: Boolean, eight integer widths/signs,
 Float/Double bit patterns, UTF-8 String/XML, and Null. Invalid UTF-8 fails only its item;
@@ -370,9 +595,10 @@ already temporal values remain unchanged. Float/Boolean/text counts, integer wra
 calendar/duration overflow are refused as per-item `InvalidDataType`; other suffixes leave
 the actual server type unchanged. No numeric truncation is performed.
 
-S98 maps `ByteString` and `LocalizedText`. `ExpandedNodeId`, `DataValue`, Variant,
-`DiagnosticInfo` and custom `ExtensionObject` values remain named per-item Unsupported;
-this includes null/empty arrays of deferred kinds. They do not fail mapped batch items.
+S98 maps `ByteString` and `LocalizedText`. `ExpandedNodeId`, `DataValue`, nested
+`Variant` and `DiagnosticInfo` values return per-item `Unsupported` errors.
+This includes null and empty arrays of these types. Other batch items can
+still succeed.
 
 `BadNodeIdUnknown` maps to `NotFound`, `BadTypeMismatch` to `InvalidDataType`, `BadNotWritable`
 and `BadUserAccessDenied` to `AccessDenied`, and `BadAttributeIdInvalid`/`BadIndexRangeNoData`
@@ -389,11 +615,55 @@ interrupted sends fail the lane. Close cancels pending reads with Disconnected, 
 late read failure cannot replace Closing/Closed. An unpolled read may hold its transport
 lease until resumed/dropped; the close itself still has its request-timeout bound.
 
-The 33-case shared contract suite passes 23 cases with 10 named skips for unsupported
-write, supported-ping and polling-subscription behavior. The independent peer verifies
-18 scalar types, arrays, 2D/3D matrices and large arrays plus named deferred-kind errors
-in one batch. It also checks an unknown node and runs the finite
-`opcua_read` example against `ns=1;s=scalar/Int32`.
+The 35-case shared contract suite passes 24 cases with 11 named skips, including
+six that require polling. Separate public tests check native delivery, cyclic
+timing, ordered events, individual refusals, explicit and deferred deletion,
+and disconnect recovery. The extended read test requests 20 built-in scalars,
+a custom structure, arrays, 2D/3D matrices and large arrays with three
+unsupported items in one batch. Separate checks against the independent peer
+read an unknown node and run the finite `opcua_read` example against `ns=1;s=scalar/Int32`.
+
+## Custom structure reads
+
+Read the variable by its ordinary node address. With a matching definition,
+the result is a `PlcValue::Struct`. Two reads of `ns=1;s=structure` on one
+open62541 session and a separate 32-tag batch returned the same `Reading`.
+Its fields were `Id` (`U32(42)`), `Value` (`F64(0.25)`) and `Label` (the string `sample`).
+Use `PlcStruct::fields()` for declaration order or `get("Label")` for a named
+field. The original item's status and timestamps stay attached.
+
+For a local scalar binary `ExtensionObject`, the driver looks up the encoding
+node ID in the session cache. On a miss it reads the variable's `DataType`,
+then that type's `DataTypeDefinition`. The definition must identify the same
+binary encoding. If there is no match, the driver follows `HasDescription`
+and inverse `HasComponent` references to look for the named type in a legacy
+binary dictionary. These requests share the read deadline and cancellation
+token. Cancellation, timeout, disconnect or backpressure can end the call.
+
+Each session retains up to 64 layouts after successful decoding or encoding,
+evicting the oldest first. Encoding IDs and write target IDs longer than
+4,096 bytes on the wire bypass the cache. A reconnect starts with an empty
+cache. The legacy XML reader accepts
+little-endian `BinarySchema` declarations and limits input to 1 MiB and
+32,768 XML nodes. It rejects DTDs and does not follow imports.
+
+Fields can be scalars or one-dimensional arrays of namespace-zero built-ins
+1 through 12, from Boolean through String. A structure can have up to 1,024
+fields with unique names of at most 256 UTF-8 bytes. A 32-bit presence mask
+addresses optional fields in order, starting at the low bit. Absent fields
+are omitted. A present null string or array maps to `PlcValue::Null`, while
+an empty string or list stays empty. Counts must fit the available bytes and
+the response's shared value budget before the decoder reserves array storage.
+
+When neither source supplies a matching definition, the result is a structure
+with two fields. `typeId` holds the encoding node's canonical string and `body`
+holds the original `PlcValue::Bytes`. A null binary body returns the same
+shape with `PlcValue::Null` and skips the lookup. Malformed bodies with a
+known layout fail that item. Nested structures, enumerations and unsupported
+field ranks return `Unsupported(Operation::Read)` naming the field.
+The decoder excludes unions, subtyped fields, arrays of structures and
+XML-encoded `ExtensionObject` bodies. Subscription values do not use this
+resolver. The ordered fields in an event come from its event filter.
 
 ## Endpoint selection and discovery primitives (S96)
 
@@ -426,7 +696,7 @@ Uncertain items keep their decoded value; Bad remains an item error even when th
 supplies a value. Both source and server timestamps stay attached on either outcome.
 They are `SystemTime`, separate from monotonic `sampled_at`; absent/zero/unrepresentable
 times remain None. 10 ps refinements clamp at 9999 then truncate to whole ns; without
-a timestamp they are ignored. No native subscription or custom structure mapping is added.
+a timestamp they are ignored.
 
 ## Credential channel and plain username sessions (S99)
 
@@ -451,8 +721,9 @@ open62541, including correct/wrong-password username sessions; no hardware claim
 Enable `access=read-write` in the connection URI, or use a config built with
 `AccessPolicy::ReadWrite`. Read-only is the default and refuses writes before any I/O.
 Build a normal `WriteRequest` and inspect confirmed/rejected/unknown results individually.
-A suffix fixes the element type; otherwise the driver resolves `DataType`, `ValueRank`,
-`ArrayDimensions` and `AccessLevel` and caches successful metadata in that session. Cold
+For built-in values a suffix fixes the element type. Otherwise the driver
+resolves `DataType`, `ValueRank`, `ArrayDimensions` and `AccessLevel` and
+caches successful metadata in that session. Cold
 nodes need a four-attribute Read, split if the item budget is smaller; cache hits need
 no metadata I/O. Capacity is the connection item limit with FIFO replacement. A new
 session has an empty cache; no cached identity/schema crosses reconnect.
@@ -463,8 +734,7 @@ Lists flatten row-major, matrices carry dimensions, and rank/shape/bounds are ch
 Integers never truncate; floating narrowing must be exact. TIME is exact Int32 milliseconds
 and `DateTime` is checked 1601 ticks aligned to 100 ns. `ByteString` uses Bytes. Character/
 Unicode string forms use OPC String; unavailable WORD/DWORD/LWORD/WSTRING suffixes are
-not added. Other IEC calendar/time suffix writes and custom structures return typed
-errors; custom schema writes remain S120.
+not added. Other IEC calendar/time suffix writes return typed errors.
 
 Eligible items are sent in one `WriteRequest` after local preparation; local failures remain
 per-item rejections. `DataValue` contains only value, without invented status/timestamps.
@@ -480,6 +750,49 @@ Unknown, preserving a device status when present. Bad statuses remain typed reje
 Core's existing `TimeoutAfterTransmit` reason is the fallback for an unusable confirmation;
 no new public reason variant is added. Only a verified `WriteResponse`'s wrong result count
 remains the explicit `MalformedData` error described above, with no automatic replay.
+
+## Custom structure writes
+
+On a connection with `access=read-write`, supply one `PlcValue::Struct` for
+the entire `Value` of a writable scalar variable. Use its node address without
+an index range or built-in type suffix. The request builder rejects a value
+that conflicts with the tag's type hint before any I/O.
+
+For example, the test server's `ns=1;s=writable/structure` takes `Id` as a
+`PlcValue::U32`, `Value` as a `PlcValue::F64` and `Label` as a
+`PlcValue::String`. Build the fields with `PlcStruct::new`, then add
+`item(tag, PlcValue::Struct(fields))` to a `WriteRequest` builder. The
+driver matches names exactly. You can supply `Label` first and the wire
+order will still be `Id`, `Value`, `Label`.
+
+The target variable's `DataType` and its default binary encoding must both
+have node IDs in nonzero namespaces. The driver checks the variable's rank
+and write access before resolving `DataTypeDefinition`. If the definition
+is unavailable, the driver looks for a legacy dictionary. The type's
+`HasEncoding` references must fit on one complete page of at most eight
+references. Exactly one must identify a local object with the namespace-zero
+browse name `Default Binary`. Ambiguous or paginated results reject the item.
+
+The driver can reuse a write layout for the same variable on that session.
+A read or a write to another variable of the same type cannot establish
+write access. The driver never reads the variable's current value to infer
+the layout or fill missing fields. Each field can be a scalar or
+one-dimensional array of a built-in type from Boolean through String
+(IDs 1–12). Supply arrays as `PlcValue::List`. Omit an optional field to
+clear its presence bit. Passing `PlcValue::Null` for an optional string or
+array sets the bit and encodes a present null value. The write replaces the
+complete structure.
+
+A missing required field or unknown name produces a `WriteOutcome::Rejected`
+for that tag, naming the field. Without a usable definition the driver
+rejects the item. It treats `typeId` and `body` from an unresolved read as
+ordinary field names, so they cannot bypass the schema check. Nested
+structures, unions, enumerations, multidimensional fields and arrays of
+structures remain unsupported.
+
+Eligible items share the ordinary staged write. Check every `WriteOutcome`.
+If a reply is lost after possible transmission, the outcome is `Unknown` and
+the driver never retries the write.
 
 ## Crypto foundation and native build requirements (S101)
 
@@ -703,5 +1016,5 @@ precise backoff/attempt limits and reset, caller interruptions, pending/queued r
 ambiguous writes, close and state-notification races. Secure tests cover every modern
 policy in both modes and fresh session/cache/key preparation. This is simulator-tested
 reconnect evidence; the existing 20 native OPC UA tests remain regression coverage.
-Real network fault recovery is S121. No session re-activation, subscription transfer or
-automatic re-creation is added; typed subscription termination remains S117. See ADR-0048.
+Real network fault recovery is S121. The client opens a fresh session without
+reactivation, subscription transfer or automatic re-creation. See ADR-0048.

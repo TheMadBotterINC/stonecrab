@@ -1207,6 +1207,14 @@ mod tests {
         let two = tag("two", "holding-register:1").with_count(NonZeroU32::MIN.saturating_add(1));
         for (request, kind, category) in [
             (
+                subscribing(&rig, cyclic, Vec::new()).tag_with_options(
+                    tag("a", "holding-register:1"),
+                    stonecrab::SubscribeOptions::default().with_server_queue_size(4),
+                ),
+                ErrorKind::Unsupported(Operation::Subscribe),
+                FailureCategory::Validation,
+            ),
+            (
                 subscribing(
                     &rig,
                     stonecrab::SubscriptionKind::Event,

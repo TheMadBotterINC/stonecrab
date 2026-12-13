@@ -1,7 +1,5 @@
-//! The entry points of `fuzz_opcua_connection_string`, `fuzz_opcua_decode` and
-//! `fuzz_opcua_frame`, compiled only under cargo-fuzz's `--cfg fuzzing`: the connection string
-//! parser, the recursive types of the binary encoding and the framer are crate-private until
-//! slices S91, S88 and S90, and the fuzz workspace can reach only public items.
+//! Entry points for the separate fuzz workspace to reach private OPC UA codecs
+//! and driver logic. Compiled only under cargo-fuzz's `--cfg fuzzing`.
 
 use bytes::BytesMut;
 
@@ -274,6 +272,40 @@ pub fn service(bytes: &[u8]) -> core::result::Result<Decoded, ParseError> {
         });
     }
     round_trip(bytes, parse_service, serialize_service, measure_service)
+}
+
+/// Maximum length of the binary `ByteString` enclosing a structure body.
+pub const MAX_STRUCTURE_BODY: usize = crate::opcua::codec::MAX_STRING_BYTES;
+
+/// Decode one binary structure using a `StructureDefinition` body or the
+/// `Reading` type from a legacy XML dictionary.
+///
+/// # Errors
+/// Rejects malformed or unsupported definitions and bodies, or insufficient
+/// value-node budgets. Refused inputs leave the budget unchanged.
+pub fn structure(definition: &[u8], body: &[u8], budget: &mut usize) -> Result<crate::PlcValue> {
+    // The raw-body harness bypasses the enclosing ByteString parser.
+    if body.len() > MAX_STRUCTURE_BODY {
+        return Err(ParseError::OversizedLength {
+            length: body.len(),
+            max: MAX_STRUCTURE_BODY,
+        }
+        .into());
+    }
+    super::structure::fuzz_decode(definition, body, budget)
+}
+
+/// Encode the supplied fields in declaration order using the same metadata as
+/// [`structure`].
+///
+/// # Errors
+/// Rejects invalid definitions, values and insufficient byte budgets.
+pub fn encode_structure(
+    definition: &[u8],
+    value: &crate::PlcStruct,
+    bytes: usize,
+) -> Result<Vec<u8>> {
+    super::structure::fuzz_encode(definition, value, bytes)
 }
 
 type Service = (

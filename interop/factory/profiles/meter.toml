@@ -1,0 +1,53 @@
+id = "meter"
+schema_version = 1
+validation = "synthetic"
+
+[connection]
+scheme = "modbus-tcp"
+address_convention = "plc4x"
+
+[provenance]
+source = "Stonecrab virtual factory, synthetic loopback data only"
+
+[[measurements]]
+name = "voltage"
+address = "holding-register:11:UINT"
+data_type = "UINT"
+unit = "V"
+scaling = [{ divide = 10.0 }]
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:12:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "current"
+address = "holding-register:13:UINT"
+data_type = "UINT"
+unit = "A"
+scaling = [{ divide = 10.0 }]
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:12:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "power"
+address = "holding-register:14:UINT"
+data_type = "UINT"
+unit = "W"
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:12:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }
+
+[[measurements]]
+name = "energy"
+address = "holding-register:15:UINT"
+data_type = "UINT"
+unit = "kWh"
+scaling = [{ divide = 100.0 }]
+keep_raw = true
+stale_after_ms = 2000
+status_fields = [{ name = "fault", address = "holding-register:12:UINT", bit = 0 }]
+quality_map = { bad_when = ["fault"] }

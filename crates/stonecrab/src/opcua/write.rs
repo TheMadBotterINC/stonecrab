@@ -1,4 +1,6 @@
-//! Write value construction and correlated dispositions, without transport I/O.
+//! Stage typed writes using Session metadata, then correlate dispositions.
+//!
+//! # Compatibility: docs/parity/opcua.md#OPCUA-WRITE-STRUCT
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-WRITE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-WRITE-REQUEST
@@ -10,20 +12,56 @@
 //! # Compatibility: docs/parity/opcua.md#OPCUA-QUIRK-DATETIME-WRITE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-DIV-DATETIME-WRITE
 
+use std::num::NonZeroUsize;
+use std::sync::Arc;
 use std::time::Instant;
 
+use super::structure::{Layout, Resolver};
+use super::{OpcuaDataType, attributes};
 use crate::opcua::attributes::Attributes;
-use crate::opcua::codec::DataValue;
+use crate::opcua::codec::{DataValue, Variant};
 use crate::opcua::generated::extension_object_definition::ExtensionObjectDefinition as Service;
 use crate::opcua::generated::read_value_id::ReadValueId;
 use crate::opcua::generated::write_value::WriteValue;
 use crate::opcua::read::{address, classify, protocol_status};
 use crate::{
-    ErrorKind, ItemError, Operation, PlcError, Result, TagId, UnknownReason, WriteItem,
-    WriteOutcome, WriteRequest, WriteResponse, WriteResult,
+    ErrorKind, ItemError, Operation, PlcError, PlcStruct, PlcValue, Result, TagId, UnknownReason,
+    WriteItem, WriteOutcome, WriteRequest, WriteResponse, WriteResult,
 };
 
 pub(super) mod value;
+
+pub(super) enum Target<'a> {
+    BuiltIn(Attributes),
+    Structure(&'a PlcStruct, Arc<Layout>),
+}
+
+pub(super) async fn resolve<'a>(
+    resolver: &Resolver<'_>,
+    item: &'a WriteItem,
+    node: &ReadValueId,
+    capacity: NonZeroUsize,
+) -> Result<Target<'a>> {
+    let address = address(item.tag())?;
+    if node.attribute_id != 13 || address.data_type() != OpcuaDataType::Null {
+        return Ok(Target::BuiltIn(Attributes::default()));
+    }
+    if let PlcValue::Struct(value) = item.value() {
+        let layout = resolver
+            .write_layout(&node.node_id, address, capacity)
+            .await?;
+        return Ok(Target::Structure(value, layout));
+    }
+    attributes::resolve(
+        resolver.session,
+        node,
+        capacity,
+        resolver.deadline,
+        resolver.cancel,
+    )
+    .await
+    .map(Target::BuiltIn)
+}
 
 pub(super) fn node(
     item: &WriteItem,
@@ -37,20 +75,20 @@ pub(super) fn node(
             "OPC UA writes support only the Value attribute",
         ));
     }
-    Ok(WriteValue {
+    let variant = value::encode(item.value(), address(item.tag())?, attributes, budget)?;
+    Ok(with_value(node, variant))
+}
+
+pub(super) fn with_value(node: ReadValueId, variant: Variant) -> WriteValue {
+    WriteValue {
         node_id: node.node_id,
         attribute_id: node.attribute_id,
         index_range: node.index_range,
         value: DataValue {
-            value: Some(value::encode(
-                item.value(),
-                address(item.tag())?,
-                attributes,
-                budget,
-            )?),
+            value: Some(variant),
             ..DataValue::default()
         },
-    })
+    }
 }
 
 pub(super) fn rejected(tag: TagId, error: PlcError) -> WriteResult {

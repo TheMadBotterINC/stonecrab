@@ -9,8 +9,15 @@ are those of SPEC.md 'Delivery milestones', slices those of
 [`ALPHA_PLAN.md`](./ALPHA_PLAN.md)). The upstream baseline is pinned in
 `upstream/manifest.toml`; M0 is not complete. Support levels per capability are in
 [`COMPATIBILITY.md`](./COMPATIBILITY.md). S97 accepts [ADR-0034](./adr/0034-opcua-client-design.md)
-and reconciles OPC UA contracts below. Current behavior is stated through S96;
-accepted renewal, reconnect, browse and native-subscription targets retain their later slices.
+and reconciles OPC UA contracts below. S113 exposes bounded typed OPC UA browse alongside renewal and reconnect.
+S116 and S117 enable native change-of-state subscriptions on one shared Session
+([ADR-0054](./adr/0054-opcua-shared-publish.md)). S118 adds native cyclic
+reports and ordered event delivery
+([ADR-0055](./adr/0055-opcua-cyclic-events.md)). S119 adds custom binary
+structure reads with a bounded Session cache
+([ADR-0056](./adr/0056-opcua-structure-reads.md)). S120 adds the corresponding
+scalar structure writes through the existing staged Write operation
+([ADR-0057](./adr/0057-opcua-structure-writes.md)).
 
 This document is the diagram set for the crate. It is organized from the outside in: module map first, then the public contract at the crate root (the core), then the layers beneath it, then the dynamic behavior (state machines and sequences) that the static diagrams cannot show.
 
@@ -54,7 +61,7 @@ flowchart TB
         subgraph drivers["Driver modules"]
             SIM["<b>stonecrab::sim</b><br/>feature sim<br/>simulated device + scripted failures"]
             MODBUS["<b>stonecrab::modbus</b><br/>feature modbus<br/>Modbus TCP over one PDU implementation"]
-            OPCUA["<b>stonecrab::opcua</b><br/>opt-in feature opcua<br/>None sessions + read (S96)<br/>secure sessions , browse , native subscriptions planned"]
+            OPCUA["<b>stonecrab::opcua</b><br/>opt-in feature opcua<br/>secure sessions, read, write and browse<br/>change, cyclic and event subscriptions"]
             EIP["<b>eip</b> (deferred)<br/>EtherNet/IP incl. Logix"]
             S7["<b>s7</b> (deferred)<br/>Siemens S7"]
             REST["<b>...</b> (deferred)<br/>ADS , SLMP , KNX , BACnet , other baseline drivers"]
@@ -389,11 +396,12 @@ deadline.
 | `subscribe` | provided `fn subscribe(&self, request: SubscribeRequest) -> OpFuture<'_, Subscription>`, Unsupported unless overridden (S55) |
 | `browse` | provided `fn browse(&self, request: BrowseRequest) -> OpFuture<'_, BrowseResponse>`, Unsupported unless overridden (S111) |
 
-`SubscribeRequest`, `Subscription`, `QueuePolicy` and `LossCounters` ship for polling
-subscriptions. S111 provides the bounded browse contract and Unsupported default:
+Polling and native subscriptions share `SubscribeRequest`, `Subscription`,
+`QueuePolicy` and `LossCounters`. Native subscriptions add setup refusals and
+a typed end reason. S111 provides the bounded browse contract and Unsupported default for
 named `BrowseRequest` queries, correlated `BrowseResult` outcomes and flat `BrowseNode`
-lists with parent indices and truncation in `BrowseResponse` (ADR-0049). No current
-protocol driver browses; the OPC UA walk and metadata remain S112/S113. Discover is
+lists with parent indices and truncation in `BrowseResponse` (ADR-0049). OPC UA supports typed
+browse and subtree filtering (ADR-0051). Discover is
 undeclared until a concrete contract exists (ADR-0001).
 The driver owns its concurrency model: Modbus serializes through ConnectionGuard;
 OPC UA pipelines through its bounded private lane, without a spawned reader task.
@@ -845,10 +853,9 @@ classDiagram
   addendum).
 - Polling ships `SubscribeRequest`, `Subscription`, `QueuePolicy` and `LossCounters`;
   events are `ReadItem`, without a separate `SubscriptionEvent` enum (S55).
-  `BrowseRequest`, `BrowseResponse` and `BrowseNode` remain S111. E18's additive
-  `ReadItem::server_time` and native subscription parameters/refusals/end reasons/loss
-  counters are staged in S98/S114, without changing `Subscription::recv`'s signature;
-  server_time ships in S98, while native subscription additions remain S114.
+  S111 adds `BrowseRequest`, `BrowseResponse` and `BrowseNode`. S98 adds
+  `ReadItem::server_time`. S114 adds native subscription options, refusals,
+  end reasons and loss counters while keeping the signature of `Subscription::recv`.
 
 The diagram is not redrawn.
 
@@ -1547,14 +1554,33 @@ before I/O until their assigned slices. The public address surface includes Opcu
 OpcuaAttribute, OpcuaDataType and OpcuaAddress::MAX_TEXT_BYTES, ratified in ADR-0034
 decision 9. Support evidence remains in COMPATIBILITY and the OPC UA parity record.
 
-**Accepted target, implemented by later slices:** operations first drive due renewal
-at 75 percent of channel lifetime and session-expiry recovery (S109). The private
-`opcua::pump` (S115–S118) is the session-level protocol pump: `Subscription::recv`
-drives bounded outstanding Publish requests over the same lane as Read/Write/Browse,
-routes by subscriptionId, acknowledges only received sequence numbers, and counts loss.
-One recv drives shared protocol work at a time; each consumer has a bounded queue and
-a slow consumer cannot block a Read. This is separate from ADR-0031's public EventPump,
-which reads named batches on connections or cache leases.
+When Read receives a local scalar binary ExtensionObject, it matches the
+encoding ID to a cached layout or requests the type definition. A missing
+match triggers legacy dictionary lookup on the same Session. These lookups
+share the value request's deadline and cancellation token. Successful decoding
+returns an ordered Struct. An unresolved body retains its encoding ID and bytes.
+Only the original value response supplies the sample time and status.
+
+For a scalar Struct write, resolve the variable's declared type and default
+binary encoding without fetching its value. A valid writable layout can be
+reused only for that variable on the same Session. Validate supplied names
+and encode fields in declaration order before including the item in the
+ordinary Write request. A lost reply leaves the transmitted items Unknown.
+
+Operations drive channel renewal and session-expiry recovery (S109). For all three
+native subscription kinds, `Subscription::recv` drives one shared Publish
+request on the same lane as Read, Write and Browse. The Session routes replies
+by subscription ID, acknowledges only processed sequences and counts loss.
+Each consumer has a bounded queue. A slow consumer can pause further Publish
+requests while reads continue. Drop and synchronous unsubscribe queue deletion
+for the next caller. `unsubscribe_and_wait` waits for the server response.
+
+For cyclic subscriptions, each receiver drives its own timer. It reports cached
+samples in request order and preserves their original times and status. Event
+subscriptions monitor EventNotifier with ordered BaseEventType select clauses.
+Each EventFieldList becomes an individual queue entry or item error, subject
+to the chosen queue policy. The public EventPump in ADR-0031 reads named
+batches on connections or cache leases.
 
 D15 applies: OPC UA spawns no reader or renewal task. Without a caller, nothing renews;
 an idle channel/session may lapse and the next operation recovers through a new session.
@@ -2345,7 +2371,7 @@ sequenceDiagram
     Dev-->>T: SYN/ACK
     Guard->>Guard: state = Connected
     Guard->>Sub: event StateChanged(Connected)
-    Note over Guard,Sub: Polling subscriptions resume on the next tick.<br/>OPC UA target (S117): native subscriptions end Disconnected.<br/>Caller re-subscribes after reconnect; no automatic re-creation.
+    Note over Guard,Sub: Polling subscriptions resume on the next tick.<br/>OPC UA native subscriptions end Disconnected (S117).<br/>Caller re-subscribes after reconnect; no automatic re-creation.
     opt max_attempts reached
         Guard->>Guard: state = Failed(Disconnected)
         Guard->>Sub: event Ended(Disconnected)
@@ -2504,8 +2530,8 @@ nested lists. Type variants append Bytes then Struct after List; existing value 
 and coercions are unchanged. OPC UA produces Bytes and text/locale structures, preflights
 field nodes/composite depth for arrays/matrices, and attaches both optional SystemTime
 timestamps and original status to successful or failed items. Local sampled_at stays
-monotonic. Missing times are not replaced. This does not implement custom structure
-resolution, credential changes, secure discovery or native subscriptions.
+monotonic. Missing times are not replaced. S119 uses the same contracts for
+custom structure reads.
 
 ### Credential channel (S99, ADR-0037)
 

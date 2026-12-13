@@ -11,6 +11,9 @@ has met only software peers and pseudo-terminals, and nothing is hardware-verifi
 cargo add stonecrab        # the simulator, the Modbus drivers and the sensor profiles
 ```
 
+The opt-in `opcua` feature requires this checkout. It is absent from the
+published 0.3.0 release and from the `default` and `full` feature sets.
+
 Importing this crate performs no I/O. See the
 [compatibility matrix](https://github.com/TheMadBotterINC/stonecrab/blob/master/docs/COMPATIBILITY.md)
 for what is supported and at which level, and the
@@ -28,7 +31,7 @@ for the contracts. Upstream compatibility is claimed only where a parity row say
 | `transport` | `stonecrab::transport`, deadline-bounded transports and the Tokio TCP and UDP transports | `tokio` | no (on through `modbus`, `serial`, `tls`, `opcua`, `adapters-linux` and `testkit`) |
 | `serial` | the serial transport in `stonecrab::transport` (`SerialFactory`, `SerialTransport`) | `transport`, `serial2` | no (on through `modbus`) |
 | `tls` | the TLS transport in `stonecrab::transport` (`TlsFactory`, `TlsSettings`) and, with `modbus`, `modbus-tcp:tls` | `transport`, `rustls` and `tokio-rustls` on the `ring` provider (C code: needs a C compiler) | no |
-| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: anonymous None connect/read/close, chunking, extended values, endpoint selection, Bytes/LocalizedText and typed read metadata through S98, explicitly opted-in plain username sessions and separate credential channel in S99, staged checked writes with explicit read-write access in S100; all three modern policies in `SIGN`/`SIGN_ENCRYPT` connect/read/write/close with secure discovery and certificate proofs through S107; protected username/X.509 identities in S108; operation-driven renewal and known idle-expiry recovery in S109; request-driven reconnect in S110; browse and native subscriptions remain planned under accepted ADR-0034 | `transport` | no |
+| `opcua` | `stonecrab::opcua` provides secure or explicit None sessions, protected username and X.509 identities, typed reads and opt-in writes including scalar custom structures, renewal, reconnect, typed browse and native change-of-state, cyclic and event subscriptions | `transport`, `tracing`, `getrandom`, `aws-lc-rs`, `aws-lc-sys`, `rustls-webpki`, `rustls-pki-types`, `roxmltree` | no |
 | `boards` | `stonecrab::boards`, direct board adapters: the MAX31855 thermocouple converter over an `SpiBus` and the ADXL345 accelerometer over an `I2cBus` | `sensors` | no |
 | `adapters-linux` | `LinuxSpiDev`, a `/dev/spidev` node read on a worker thread | `boards`, `transport` | no |
 | `testkit` | `stonecrab::testkit`, fakes, scripted peers, golden-vector loader and the driver contract suite | `transport`, `serde`, `serde_json`, `toml`, Tokio `macros` | no |
@@ -65,16 +68,46 @@ operations.
 | Connection cache (`ConnectionCache`, always built): one lease at a time per connection string, waiters in order, lease, wait, idle, ping and close bounds on the injected clock, `remove` and `close`; subscriptions are not restored on a replacement connection | simulator-tested |
 | Event pump (`EventPump`, always built): named batches of tags read at an interval after an initial delay, on a connection or a cache lease, skipped ticks counted, a pause after failed fetches, delivered through `recv` with no spawned task; no subscription trigger, configuration files or value transformations | simulator-tested |
 | Object PLC Mapping (`PlcEntity`, `plc_entity!`, `EntityManager`, always built): a struct mapped to tags by a declarative macro or by hand, read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested |
-| Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; no driver browse support yet |
-| Device browse and discover | not supported |
+| Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; OPC UA typed browse since S113 |
+| OPC UA browse | interoperability-tested with open62541 |
+| OPC UA scalar custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
+| OPC UA scalar custom structure writes and readback via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required fields on an anonymous None session |
+| OPC UA legacy dictionary reads and writes, optional string presence and lost write replies | simulator-tested |
+| One-dimensional array members in OPC UA structures | build-tested with encoder, decoder and dictionary unit tests |
+| OPC UA native change-of-state, cyclic and event subscriptions | interoperability-tested locally with open62541 on anonymous None sessions |
+| Device discovery | not supported |
 | `sensors`: synthetic profiles against the simulator | simulator-tested |
 | `sensors`: synthetic profiles against a Modbus TCP server | interoperability-tested |
 | `boards`: MAX31855 over SPI (decode, faults, measurements) and the Linux `/dev/spidev` backend, over scripted buses and in-memory readers | simulator-tested |
 | `boards`: ADXL345 over I2C (identity, configuration, decode, FIFO sample blocks with overflow and loss), over a scripted bus; no Linux I2C backend yet | simulator-tested |
 | Hardware verification | planned |
 
-`interoperability-tested` means an interop CI job ran the code against an independent
-server: pymodbus 3.8.6 (job `interop`) and, over UDP, diagslave 3.6 (job `interop-udp`,
+For a custom OPC UA value, call `Connection::read` with the variable's address.
+The driver decodes scalar binary structures into `PlcValue::Struct` in field
+order. Use `PlcStruct::get` to look up a field by name. With no matching
+definition, `typeId` holds the encoding node's canonical text and `body` holds
+the original bytes or `Null`.
+
+To write a custom structure, enable `access=read-write`. Add
+`item(tag, PlcValue::Struct(fields))` to the `WriteRequest` builder.
+Use a scalar variable's `Value` address without a type suffix or index range.
+Supply all required fields by name. The driver resolves the layout from
+metadata and encodes the fields in declaration order. It rejects unresolved
+layouts, unknown fields and missing required fields per item. The opaque
+`typeId` and `body` pair cannot bypass these checks. Arrays of structures
+and custom structure subscription values remain unsupported.
+
+For OPC UA subscriptions, call `Connection::subscribe` with `SubscriptionKind::ChangeOfState`
+for data changes, `Cyclic(period)` to repeat the latest samples, or `Event`
+to receive an ordered structure of selected fields.
+Check `refused()` for individual setup failures. Calling `recv()` drives the
+shared Publish request and channel renewal. Use `unsubscribe_and_wait().await`
+to wait for server cleanup. After a disconnect, subscribe again explicitly.
+See the native subscription examples in the `stonecrab::opcua` module docs.
+
+`interoperability-tested` means the code ran against an independent server.
+OPC UA was checked locally against open62541 v1.5.9. Modbus CI used
+pymodbus 3.8.6 (job `interop`) and, over UDP, diagslave 3.6 (job `interop-udp`,
 first hosted run 40830080420, 6 of 6 on 2026-10-29) and, for Modbus RTU over a TCP gateway,
 diagslave 3.6 again (job `interop-rtu`, first hosted run 40838776577, 9 of 9 on
 2026-10-29), and for Modbus RTU and Modbus ASCII through a pseudo-terminal that

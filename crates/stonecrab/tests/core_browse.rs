@@ -588,4 +588,66 @@ mod tests {
             assert_eq!(concrete.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         }
     }
+
+    #[test]
+    fn opcua_an_interceptor_that_rejects_an_item_drops_it() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = Arc::clone(&calls);
+        let request = BrowseRequest::builder(limits(2, 6))
+            .query(id("tree"), "")
+            .query(id("missing"), "invalid")
+            .filter(|_| false)
+            .filter(move |node| {
+                log.lock().unwrap().push(node.name().to_owned());
+                node.name() != "skip"
+            })
+            .build()
+            .unwrap()
+            .clone();
+        assert!(format!("{request:?}").contains("BrowseFilter(..)"));
+        let now = Instant::now();
+        let tree = || {
+            BrowseResult::new(
+                id("tree"),
+                Ok(vec![
+                    node("skip"),
+                    node("keep"),
+                    node("child").with_parent(0),
+                    node("other").with_parent(1),
+                    node("hidden").with_parent(2),
+                    node("leaf").with_parent(3),
+                ]),
+            )
+            .with_truncated(true)
+        };
+        let response = BrowseResponse::builder(&request, now, now)
+            .item(failure("missing"))
+            .item(tree())
+            .build()
+            .unwrap();
+        let item = response.get(&id("tree")).unwrap();
+        assert!(item.truncated());
+        assert_eq!(response.iter_failed().count(), 1);
+        assert_eq!(
+            item.outcome()
+                .as_ref()
+                .unwrap()
+                .iter()
+                .map(|node| (node.name(), node.parent()))
+                .collect::<Vec<_>>(),
+            [("keep", None), ("other", Some(0)), ("leaf", Some(1))]
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            ["leaf", "hidden", "other", "child", "keep", "skip"]
+        );
+        calls.lock().unwrap().clear();
+        let error = BrowseResponse::builder(&request, now, now)
+            .item(tree())
+            .item(BrowseResult::new(id("missing"), Ok(vec![node("extra")])))
+            .build()
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit);
+        assert!(calls.lock().unwrap().is_empty());
+    }
 }
