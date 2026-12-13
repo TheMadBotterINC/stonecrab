@@ -59,6 +59,6 @@ watchers and ends existing subscriptions with `Disconnected`. After draining
 queued events, callers can check `end_reason()` and subscribe again. The next
 operation follows the configured reconnect policy and opens a fresh Session.
 There is no automatic resubscription, TransferSubscriptions or Republish.
-Cyclic and event subscriptions remain S118.
+S118 extends these rules to [cyclic and event subscriptions](0055-opcua-cyclic-events.md).
 
 [Verification and limitations](../evidence/opcua-s116-s117.md)
