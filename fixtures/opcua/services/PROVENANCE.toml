@@ -324,3 +324,51 @@ name = "DeleteSubscriptionsResponse"
 encoding_id = 850
 valid = "DeleteSubscriptionsResponse.hex"
 negative = "DeleteSubscriptionsResponse-truncated.hex"
+
+[[vector]]
+name = "ContentFilterElement"
+encoding_id = 585
+valid = "ContentFilterElement.hex"
+negative = "ContentFilterElement-truncated.hex"
+
+[[vector]]
+name = "ContentFilter"
+encoding_id = 588
+valid = "ContentFilter.hex"
+negative = "ContentFilter-truncated.hex"
+
+[[vector]]
+name = "ElementOperand"
+encoding_id = 594
+valid = "ElementOperand.hex"
+negative = "ElementOperand-truncated.hex"
+
+[[vector]]
+name = "LiteralOperand"
+encoding_id = 597
+valid = "LiteralOperand.hex"
+negative = "LiteralOperand-truncated.hex"
+
+[[vector]]
+name = "SimpleAttributeOperand"
+encoding_id = 603
+valid = "SimpleAttributeOperand.hex"
+negative = "SimpleAttributeOperand-truncated.hex"
+
+[[vector]]
+name = "EventFilter"
+encoding_id = 727
+valid = "EventFilter.hex"
+negative = "EventFilter-truncated.hex"
+
+[[vector]]
+name = "EventNotificationList"
+encoding_id = 916
+valid = "EventNotificationList.hex"
+negative = "EventNotificationList-truncated.hex"
+
+[[vector]]
+name = "EventFieldList"
+encoding_id = 919
+valid = "EventFieldList.hex"
+negative = "EventFieldList-truncated.hex"

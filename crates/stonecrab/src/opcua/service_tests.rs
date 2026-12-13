@@ -206,6 +206,59 @@ fn subscription_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
     ]
 }
 
+// Two BaseEventType fields in written order, with NOT(OfType(i=2133)).
+// Both events have client handle 5 and carry UInt16 and String variants.
+fn event_vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
+    let word = |n: u32| n.to_le_bytes().to_vec();
+    let text = |name: &str| {
+        [
+            word(u32::try_from(name.len()).unwrap()),
+            name.as_bytes().to_vec(),
+        ]
+        .concat()
+    };
+    let clause = |name| {
+        [
+            vec![1, 0, 0xf9, 7],
+            word(1),
+            vec![0, 0],
+            text(name),
+            word(13),
+            NULL.to_vec(),
+        ]
+        .concat()
+    };
+    let element = word(1);
+    let literal = vec![17, 1, 0, 0x55, 8];
+    let not = [word(7), word(1), envelope(594, &element)].concat();
+    let of_type = [word(14), word(1), envelope(597, &literal)].concat();
+    let content = [word(2), not, of_type.clone()].concat();
+    let severity = clause("Severity");
+    let filter = [
+        word(2),
+        severity.clone(),
+        clause("SourceName"),
+        content.clone(),
+    ]
+    .concat();
+    let first = [word(5), word(2), vec![5, 0xf4, 1, 12], text("Pump")].concat();
+    let second = [word(5), word(2), vec![5, 1, 0, 12], text("Valve")].concat();
+    vec![
+        ("ContentFilterElement", 585, of_type),
+        ("ContentFilter", 588, content),
+        ("ElementOperand", 594, element),
+        ("LiteralOperand", 597, literal),
+        ("SimpleAttributeOperand", 603, severity),
+        ("EventFilter", 727, filter),
+        (
+            "EventNotificationList",
+            916,
+            [word(2), first.clone(), second].concat(),
+        ),
+        ("EventFieldList", 919, first),
+    ]
+}
+
 fn vectors() -> Vec<(&'static str, u16, Vec<u8>)> {
     vec![
         ("ViewDescription", 513, [vec![0, 0], vec![0; 12]].concat()),
@@ -481,7 +534,12 @@ fn local(id: u32) -> ExpandedNodeId {
 fn opcua_every_generated_service_has_positive_and_negative_vectors() {
     let mut all = vectors();
     all.extend(subscription_vectors());
-    assert_eq!(all.len(), 53, "S117 includes subscription deletion");
+    all.extend(event_vectors());
+    assert_eq!(
+        all.len(),
+        61,
+        "S118 includes event filters and notifications"
+    );
     for (name, id, body) in all {
         assert_eq!(
             fixture(name, false),
@@ -556,7 +614,7 @@ fn opcua_every_generated_service_has_positive_and_negative_vectors() {
 fn opcua_subscription_vectors_seed_full_and_truncated_service_bodies() {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fuzz/corpus/fuzz_opcua_service");
-    for (name, id, mut body) in subscription_vectors() {
+    for (name, id, mut body) in subscription_vectors().into_iter().chain(event_vectors()) {
         for suffix in ["", "-truncated"] {
             let seed = std::fs::read(corpus.join(format!("{name}{suffix}"))).expect("fuzz seed");
             let expected = [i32::from(id).to_le_bytes().as_slice(), body.as_slice()].concat();
@@ -565,6 +623,73 @@ fn opcua_subscription_vectors_seed_full_and_truncated_service_bodies() {
             body.pop();
         }
     }
+}
+
+#[test]
+fn opcua_event_arrays_preserve_null_empty_and_null_variant_fields() {
+    use crate::opcua::codec::Variant;
+    for (count, expected, bytes) in [
+        (-1_i32, None, vec![]),
+        (0, Some(vec![]), vec![]),
+        (1, Some(vec![Variant::default()]), vec![0]),
+    ] {
+        let data = [
+            5_u32.to_le_bytes().to_vec(),
+            count.to_le_bytes().to_vec(),
+            bytes,
+        ]
+        .concat();
+        let wire = envelope(919, &data);
+        let parsed = parse(&wire).unwrap();
+        assert_eq!(encode(&parsed, Depth::new()).unwrap(), wire);
+        assert_eq!(
+            parsed.body,
+            ExtensionBody::Known(Box::new(ExtensionObjectDefinition::EventFieldList {
+                client_handle: 5,
+                event_fields: expected,
+            }))
+        );
+    }
+}
+
+#[test]
+fn opcua_malformed_event_filters_and_notifications_cannot_fall_back_to_raw_bodies() {
+    let word = |n: i32| n.to_le_bytes().to_vec();
+    for (id, prefix, expected) in [
+        (727, vec![], "selectClauses"),
+        (727, word(0), "elements"),
+        (727, [word(1), vec![0, 0]].concat(), "browsePath"),
+        (588, [word(1), word(7)].concat(), "filterOperands"),
+        (916, vec![], "events"),
+        (916, [word(1), word(5)].concat(), "eventFields"),
+    ] {
+        let body = [prefix, word(i32::MAX)].concat();
+        assert!(
+            matches!(
+                parse(&envelope(id, &body)),
+                Err(ParseError::CountLimit { field, .. }) if field == expected
+            ),
+            "{expected}"
+        );
+    }
+
+    let invalid_operator = [word(0), word(1), word(18), word(0)].concat();
+    assert!(matches!(
+        parse(&envelope(727, &invalid_operator)),
+        Err(ParseError::InvalidDiscriminator {
+            field: "FilterOperator",
+            value: 18
+        })
+    ));
+    let bad_variant = [word(1), word(5), word(1), vec![26]].concat();
+    let message = [vec![0; 12], word(1), envelope(916, &bad_variant)].concat();
+    assert!(matches!(
+        parse(&envelope(805, &message)),
+        Err(ParseError::InvalidDiscriminator {
+            field: "VariantType",
+            value: 26
+        })
+    ));
 }
 
 #[test]
