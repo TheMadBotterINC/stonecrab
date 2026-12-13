@@ -1,6 +1,10 @@
 //! The public Connection contract over an activated OPC UA session.
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-CONNECT
+//! # Compatibility: docs/parity/opcua.md#OPCUA-OP-BROWSE
+//! # Compatibility: docs/parity/opcua.md#OPCUA-BROWSE-ENTRY
+//! # Compatibility: docs/parity/opcua.md#OPCUA-BROWSE-WALK
+//! # Compatibility: docs/parity/opcua.md#OPCUA-BROWSE-INTERCEPTOR
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-READ
 //! # Compatibility: docs/parity/opcua.md#OPCUA-OP-CLOSE
 //! # Compatibility: docs/parity/opcua.md#OPCUA-LIFE-NO-REACTIVATE
@@ -252,14 +256,7 @@ impl OpcuaConnection {
         .await
     }
 
-    #[cfg_attr(
-        not(all(test, feature = "testkit")),
-        expect(dead_code, reason = "S113 enables public typed browse")
-    )]
-    pub(super) async fn browse_walk(
-        &self,
-        request: crate::BrowseRequest,
-    ) -> Result<crate::BrowseResponse> {
+    async fn browse_walk(&self, request: crate::BrowseRequest) -> Result<crate::BrowseResponse> {
         let started = self.clock.now();
         let result = async {
             let mut stopped = pin!(self.operations_stopped.cancelled());
@@ -342,13 +339,18 @@ impl OpcuaConnection {
                 crate::BrowseResult::new(query.id().clone(), outcome).with_truncated(truncated),
             );
         }
-        results
+        let response = results
             .into_iter()
             .fold(
                 crate::BrowseResponse::builder(request, started, self.clock.now()),
                 crate::BrowseResponseBuilder::item,
             )
-            .build()
+            .build()?;
+        // User predicates run synchronously during assembly and may cancel this request.
+        crate::opcua::channel::within(self.clock.as_ref(), deadline, &cancel, async {
+            Ok(response)
+        })
+        .await
     }
 
     async fn read_inner(&self, request: ReadRequest) -> Result<ReadResponse> {
@@ -661,6 +663,9 @@ impl Connection for OpcuaConnection {
     fn limits(&self) -> ResourceLimits {
         self.limits
     }
+    fn browse(&self, request: crate::BrowseRequest) -> OpFuture<'_, crate::BrowseResponse> {
+        Box::pin(self.browse_walk(request))
+    }
     fn read(&self, request: ReadRequest) -> OpFuture<'_, ReadResponse> {
         Box::pin(self.read_inner(request))
     }
@@ -724,6 +729,7 @@ pub(super) fn capabilities() -> Capabilities {
     Capabilities {
         read: true,
         write: true,
+        browse: true,
         ..Capabilities::default()
     }
 }

@@ -40,7 +40,8 @@ const TRANSPORTS: &str = "the only transport code of opcua is tcp";
 /// channel tokens and repeat the handshake after known idle channel/session expiry.
 /// The next operation reconnects after transport loss using the configured backoff and
 /// repeats the full handshake; requests on the lost session are never replayed.
-/// Browse and native subscriptions remain planned.
+/// Browse returns a bounded hierarchy with typed variable metadata and access flags.
+/// Native subscriptions remain planned.
 ///
 /// The whole attempt uses `handshake-timeout-ms` (60000 by default), and close uses
 /// `request-timeout-ms` (30000). `session-timeout-ms` requests 120000 by default; the

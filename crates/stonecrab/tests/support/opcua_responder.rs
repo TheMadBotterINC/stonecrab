@@ -272,6 +272,17 @@ impl Device {
                     device.0.lock().unwrap().faults.clear();
                     close_response(request, 0)
                 }
+                // The contract fixture browses a leaf. A single Good result has
+                // a null continuation, no references and no diagnostic info.
+                527 => [
+                    vec![1, 0, 0x12, 2],
+                    response_header(request, 0),
+                    1_i32.to_le_bytes().to_vec(),
+                    0_u32.to_le_bytes().to_vec(),
+                    (-1_i32).to_le_bytes().to_vec(),
+                    vec![0; 8],
+                ]
+                .concat(),
                 631 => {
                     let mut state = device.0.lock().unwrap();
                     state.reads = state.reads.saturating_add(1);

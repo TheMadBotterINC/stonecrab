@@ -21,35 +21,78 @@ async fn opcua_interop_browse_walks_the_test_namespace() {
     let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
     let driver = OpcuaDriver::new();
     let config = driver.parse_config(&uri).unwrap();
-    let clock = Arc::new(crate::transport::SystemClock);
-    let session = driver
-        .open_session(
-            &config,
-            Deadline::after(clock.now(), Duration::from_secs(30)).unwrap(),
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    let connection = OpcuaConnection::new(session, driver, config, clock);
+    let connection = driver.connect(config).await.unwrap();
+    assert!(driver.capabilities().browse && connection.capabilities().browse);
     let request = crate::BrowseRequest::builder(connection.limits())
         .query(TagId::new("interop").unwrap(), "ns=1;s=Interop")
         .build()
         .unwrap();
-    let response = connection.browse_walk(request).await.unwrap();
+    let response = connection.browse(request).await.unwrap();
     let item = response.items().first().unwrap();
     assert!(!item.truncated());
     let nodes = item.outcome().as_ref().unwrap();
-    assert!(
+    let find = |address: &str| {
         nodes
             .iter()
-            .any(|node| node.address().canonical() == "ns=1;s=counter")
+            .find(|node| node.address().canonical() == address)
+            .unwrap_or_else(|| panic!("missing {address}"))
+    };
+    assert!(!find("ns=1;s=counter;UDINT").writable());
+    assert!(find("ns=1;s=writable/Int32;DINT").writable());
+    assert_eq!(
+        find("ns=1;s=scalar/Int32;DINT").array_dimensions(),
+        Some([].as_slice())
     );
-    assert!(
-        nodes
-            .iter()
-            .any(|node| node.address().canonical() == "ns=1;s=scalar/Int32")
+    assert_eq!(
+        find("ns=1;s=matrix/Int32_2x3;DINT").array_dimensions(),
+        Some([2, 3].as_slice())
     );
-    assert!(nodes.iter().all(|node| node.error().is_none()));
+    let mut read = ReadRequest::builder(connection.limits());
+    let mut variables = 0_usize;
+    for node in nodes {
+        if node
+            .options()
+            .get("node-class")
+            .is_none_or(|class| class != "Variable")
+        {
+            continue;
+        }
+        let name = node.options().get("browse-name").unwrap();
+        if name == "structure" {
+            assert_eq!(
+                node.error().unwrap().kind(),
+                ErrorKind::Unsupported(Operation::Browse)
+            );
+        } else {
+            assert!(
+                node.error().is_none() && node.readable(),
+                "{name}: {node:?}"
+            );
+        }
+        read = read.tag(Tag::new(
+            TagId::new(name).unwrap(),
+            Arc::clone(node.address()),
+        ));
+        variables = variables.saturating_add(1);
+    }
+    assert!(variables > 50);
+    let reply = connection.read(read.build().unwrap()).await.unwrap();
+    assert_eq!(reply.items().len(), variables);
+    for item in reply.items() {
+        let name = item.tag().as_str();
+        if name == "structure"
+            || name.ends_with("/ExpandedNodeId")
+            || name.ends_with("/DataValue")
+            || name.ends_with("/DiagnosticInfo")
+        {
+            assert_eq!(
+                item.outcome().as_ref().unwrap_err().kind(),
+                ErrorKind::Unsupported(Operation::Read)
+            );
+        } else {
+            assert!(item.outcome().is_ok(), "{name}: {item:?}");
+        }
+    }
     let request = crate::BrowseRequest::builder(
         ResourceLimits::builder()
             .max_browse_nodes(1)
@@ -59,7 +102,7 @@ async fn opcua_interop_browse_walks_the_test_namespace() {
     .query(TagId::new("objects").unwrap(), "")
     .build()
     .unwrap();
-    let response = connection.browse_walk(request).await.unwrap();
+    let response = connection.browse(request).await.unwrap();
     assert!(response.items().first().unwrap().truncated());
     assert_eq!(
         response
@@ -105,7 +148,7 @@ fn opcua_browse_missing_attached_options_is_an_internal_error() {
         .build()
         .unwrap();
     assert_eq!(
-        block_on_with(&rig.clock, connection.browse_walk(request))
+        block_on_with(&rig.clock, connection.browse(request))
             .unwrap_err()
             .kind(),
         ErrorKind::Internal

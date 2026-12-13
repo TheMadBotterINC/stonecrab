@@ -59,6 +59,7 @@ mod tests {
             },
             move || count.reads(),
         )
+        .with_browsable("ns=2;i=42")
         .with_writable("ns=2;i=42;DINT", PlcValue::I32(1))
         .with_inject_unknown_after_transmit(move || unknown.unknown_after_transmit())
         .with_inject_timeout(move || timeout.timeout())
@@ -93,7 +94,7 @@ mod tests {
             "unsubscribing stops the polling reads",
             "closing the connection ends its subscriptions after the queued events",
             "a stalled polling read skips the ticks that came due and never bursts",
-            "a browse correlates queries and respects the node bound",
+            "an unsupported browse performs no I/O and changes no state",
         ];
         assert_eq!(
             skipped.iter().map(|(name, _)| *name).collect::<Vec<_>>(),

@@ -78,6 +78,8 @@ src/opcua/attributes/tests.rs
 src/opcua/attributes.rs
 src/opcua/browse/tests.rs
 src/opcua/browse.rs
+src/opcua/browse_metadata/tests.rs
+src/opcua/browse_metadata.rs
 src/opcua/channel/lifetime.rs
 src/opcua/channel/tests.rs
 src/opcua/channel.rs

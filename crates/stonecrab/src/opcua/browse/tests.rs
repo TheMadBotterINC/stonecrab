@@ -185,7 +185,7 @@ impl Rig {
     fn browse(&self, query: &str) -> crate::BrowseResponse {
         block_on_with(
             &self.clock,
-            self.connection.browse_walk(self.request(&[query], 100)),
+            self.connection.browse(self.request(&[query], 100)),
         )
         .unwrap()
     }
@@ -303,7 +303,7 @@ fn opcua_browse_walk_pages_cycles_siblings_and_child_status() {
         0x8034_0000
     );
     assert!(nodes[1].error().is_none());
-    assert!(!rig.connection.capabilities().browse);
+    assert!(rig.connection.capabilities().browse);
     block_on_with(&rig.clock, rig.connection.close()).unwrap();
 }
 
@@ -384,7 +384,7 @@ fn opcua_browse_core_budget_is_shared_across_queries_and_connection_bound() {
     });
     let response = block_on_with(
         &rig.clock,
-        rig.connection.browse_walk(rig.request(&["", "**"], 10)),
+        rig.connection.browse(rig.request(&["", "**"], 10)),
     )
     .unwrap();
     assert_eq!(response.items()[0].outcome().as_ref().unwrap().len(), 1);
@@ -413,7 +413,7 @@ fn opcua_browse_queries_keep_errors_and_status_without_discarding_siblings() {
     let response = block_on_with(
         &rig.clock,
         rig.connection
-            .browse_walk(rig.request(&["nonsense", "ns=1;i=9", ""], 100)),
+            .browse(rig.request(&["nonsense", "ns=1;i=9", ""], 100)),
     )
     .unwrap();
     assert_eq!(
@@ -507,7 +507,7 @@ fn opcua_browse_unknown_continuation_after_timeout_cancel_or_drop_retires_lane()
             .build()
             .unwrap();
         if cancel {
-            let mut future = std::pin::pin!(rig.connection.browse_walk(request));
+            let mut future = std::pin::pin!(rig.connection.browse(request));
             let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
             assert!(Future::poll(future.as_mut(), &mut cx).is_pending());
             token.cancel();
@@ -517,7 +517,7 @@ fn opcua_browse_unknown_continuation_after_timeout_cancel_or_drop_retires_lane()
             );
         } else {
             assert_eq!(
-                block_on_with(&rig.clock, rig.connection.browse_walk(request))
+                block_on_with(&rig.clock, rig.connection.browse(request))
                     .unwrap_err()
                     .kind(),
                 ErrorKind::Timeout
@@ -528,7 +528,7 @@ fn opcua_browse_unknown_continuation_after_timeout_cancel_or_drop_retires_lane()
     let rig = Rig::new("", |_service, _handle| Reaction::Silence);
     let request = rig.request(&[""], 100);
     {
-        let mut future = std::pin::pin!(rig.connection.browse_walk(request));
+        let mut future = std::pin::pin!(rig.connection.browse(request));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(Future::poll(future.as_mut(), &mut cx).is_pending());
     }
@@ -553,12 +553,9 @@ fn opcua_browse_malformed_cardinality_retains_known_points_for_next_caller() {
         _ => unreachable!(),
     });
     assert_eq!(
-        block_on_with(
-            &rig.clock,
-            rig.connection.browse_walk(rig.request(&[""], 100))
-        )
-        .unwrap_err()
-        .kind(),
+        block_on_with(&rig.clock, rig.connection.browse(rig.request(&[""], 100)))
+            .unwrap_err()
+            .kind(),
         ErrorKind::MalformedData
     );
     let session = rig.connection.current();
@@ -594,7 +591,7 @@ fn opcua_browse_early_validation_does_no_io() {
         .build()
         .unwrap();
     assert_eq!(
-        block_on_with(&rig.clock, rig.connection.browse_walk(request))
+        block_on_with(&rig.clock, rig.connection.browse(request))
             .unwrap_err()
             .kind(),
         ErrorKind::Cancelled
@@ -602,12 +599,9 @@ fn opcua_browse_early_validation_does_no_io() {
     assert_eq!(rig.factory.probes()[0].sent().len(), before);
     block_on_with(&rig.clock, rig.connection.close()).unwrap();
     assert_eq!(
-        block_on_with(
-            &rig.clock,
-            rig.connection.browse_walk(rig.request(&[""], 100))
-        )
-        .unwrap_err()
-        .kind(),
+        block_on_with(&rig.clock, rig.connection.browse(rig.request(&[""], 100)))
+            .unwrap_err()
+            .kind(),
         ErrorKind::Disconnected
     );
 }
@@ -731,11 +725,8 @@ fn opcua_browse_rejects_foreign_services_and_handles() {
                 page(handle, true, vec![result(b"", vec![])])
             }
         });
-        let error = block_on_with(
-            &rig.clock,
-            rig.connection.browse_walk(rig.request(&[""], 100)),
-        )
-        .unwrap_err();
+        let error =
+            block_on_with(&rig.clock, rig.connection.browse(rig.request(&[""], 100))).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::MalformedData);
         assert!(rig.connection.current().lane.is_failed());
     }
@@ -877,7 +868,7 @@ fn opcua_browse_actual_query_limit_and_elapsed_deadline_do_no_io() {
     assert_eq!(
         block_on_with(
             &rig.clock,
-            rig.connection.browse_walk(rig.request(&["", "**"], 100))
+            rig.connection.browse(rig.request(&["", "**"], 100))
         )
         .unwrap_err()
         .kind(),
@@ -889,7 +880,7 @@ fn opcua_browse_actual_query_limit_and_elapsed_deadline_do_no_io() {
         .build()
         .unwrap();
     assert_eq!(
-        block_on_with(&rig.clock, rig.connection.browse_walk(request))
+        block_on_with(&rig.clock, rig.connection.browse(request))
             .unwrap_err()
             .kind(),
         ErrorKind::Timeout
@@ -918,7 +909,7 @@ fn opcua_browse_empty_continuation_pages_remain_cancellable_with_zero_protocol_l
         .cancel(token)
         .build()
         .unwrap();
-    let error = block_on_with(&rig.clock, rig.connection.browse_walk(request)).unwrap_err();
+    let error = block_on_with(&rig.clock, rig.connection.browse(request)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Cancelled);
     assert_eq!(
         rig.services()
@@ -1104,10 +1095,27 @@ fn opcua_browse_rejects_invalid_browse_name_even_with_a_display_name() {
         bad.browse_name.name = UaString::from_bytes(vec![0xff]);
         page(handle, false, vec![result(&[], vec![bad])])
     });
-    let error = block_on_with(
-        &rig.clock,
-        rig.connection.browse_walk(rig.request(&[""], 10)),
-    )
-    .unwrap_err();
+    let error =
+        block_on_with(&rig.clock, rig.connection.browse(rig.request(&[""], 10))).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MalformedData);
+}
+
+#[test]
+fn opcua_browse_filter_cannot_hide_cancellation() {
+    let rig = Rig::new("&browse-max-depth=1", |_service, handle| {
+        page(handle, false, vec![result(&[], vec![child(1)])])
+    });
+    let token = CancellationToken::new();
+    let request = BrowseRequest::builder(rig.connection.limits())
+        .query(TagId::new("objects").unwrap(), "")
+        .cancel(token.clone())
+        .filter(move |_| {
+            token.cancel();
+            false
+        })
+        .build()
+        .unwrap();
+    let error = block_on_with(&rig.clock, rig.connection.browse(request)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Cancelled);
+    assert_eq!(error.diagnostics().operation, Some(Operation::Browse));
 }
