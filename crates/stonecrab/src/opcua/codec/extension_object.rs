@@ -147,6 +147,14 @@ fn binary_body(
     let Ok(id) = i32::try_from(id) else {
         return Ok(ExtensionBody::Raw(bytes));
     };
+    // The pinned PLC4X mspec uses switch keys 101 and 103 for these
+    // layouts. OPC Foundation NodeIds.csv assigns different DefaultBinary
+    // ids. Translate solely for dispatch, retaining the envelope verbatim.
+    let id = match id {
+        122 => 101,   // StructureDefinition
+        14844 => 103, // StructureField
+        id => id,
+    };
     let mut body = BoundedReader::new(bytes.as_bytes().unwrap_or_default());
     match ExtensionObjectDefinition::parse(&mut body, depth, id) {
         Ok(value) => {

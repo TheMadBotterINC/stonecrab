@@ -676,12 +676,34 @@ fn opcua_subscription_and_structure_vectors_seed_full_and_truncated_service_bodi
 }
 
 #[test]
+fn opcua_structure_wire_encodings_select_the_mspec_layout_and_keep_the_original_id() {
+    for (name, id) in [("StructureDefinition", 122_u16), ("StructureField", 14844)] {
+        let body = fixture(name, false);
+        let wire = envelope(id, &body);
+        let object = parse(&wire).unwrap();
+        assert_eq!(object.type_id, local(u32::from(id)));
+        assert!(
+            matches!(&object.body, ExtensionBody::Known(value) if format!("{value:?}").starts_with(name))
+        );
+        assert_eq!(encode(&object, Depth::new()).unwrap(), wire);
+        assert!(parse(&envelope(id, &fixture(name, true))).is_err());
+        let mut custom = object;
+        custom.type_id.node_id.namespace = 1;
+        let unrecognized = parse(&encode(&custom, Depth::new()).unwrap()).unwrap();
+        assert_eq!(
+            unrecognized.body,
+            ExtensionBody::Raw(UaByteString::new(body))
+        );
+    }
+}
+
+#[test]
 fn opcua_structure_definition_decodes_inside_a_data_type_definition_value() {
     use crate::opcua::codec::{DataValue, Scalar, VariantValue};
     use crate::opcua::generated::structure_type::StructureType;
 
     let body = fixture("StructureDefinition", false);
-    let wire = [vec![1, 22], envelope(101, &body)].concat();
+    let wire = [vec![1, 22], envelope(122, &body)].concat();
     let mut reader = BoundedReader::new(&wire);
     let value = DataValue::parse(&mut reader, Depth::new()).unwrap();
     reader.expect_eof().unwrap();
@@ -691,7 +713,7 @@ fn opcua_structure_definition_decodes_inside_a_data_type_definition_value() {
     let VariantValue::Scalar(Scalar::ExtensionObject(metadata)) = value.value.unwrap().value else {
         panic!("expected a scalar ExtensionObject");
     };
-    assert_eq!(metadata.type_id, local(101));
+    assert_eq!(metadata.type_id, local(122));
     let ExtensionBody::Known(definition) = metadata.body else {
         panic!("expected typed structure metadata");
     };

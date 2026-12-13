@@ -375,12 +375,14 @@ negative = "EventFieldList-truncated.hex"
 
 [[vector]]
 name = "StructureDefinition"
+# PLC4X body switch key used in the fuzz corpus. Standard wire id is 122.
 encoding_id = 101
 valid = "StructureDefinition.hex"
 negative = "StructureDefinition-truncated.hex"
 
 [[vector]]
 name = "StructureField"
+# PLC4X body switch key used in the fuzz corpus. Standard wire id is 14844.
 encoding_id = 103
 valid = "StructureField.hex"
 negative = "StructureField-truncated.hex"
