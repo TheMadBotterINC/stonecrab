@@ -65,6 +65,11 @@ name = "feature_footprint"
 required-features = ["modbus"]
 
 [[example]]
+name = "factory"
+required-features = ["modbus", "sensors", "opcua"]
+test = true
+
+[[example]]
 name = "opcua_read"
 required-features = ["opcua"]
 
