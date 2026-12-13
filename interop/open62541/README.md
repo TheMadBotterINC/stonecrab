@@ -384,15 +384,19 @@ in that order on two events, including severity 500, locale `en-US` and increasi
 
 ### S119 custom structure reads
 
-`opcua_interop_reads_the_custom_structure` reads `ns=1;s=structure` twice on
-one anonymous None session. It expects an ordered `PlcValue::Struct` with
-`Id` 42 (`UInt32`), `Value` 0.25 (`Double`) and `Label` `sample` (`String`).
-Both reads must carry Good status and source and server timestamps. The
-32-tag read also checks this structure alongside 28 other supported values.
-Only `ExpandedNodeId`, `DataValue` and `DiagnosticInfo` should return per-item
+All 26 selected tests passed locally against open62541 v1.5.9.
+`opcua_interop_reads_the_custom_structure` read `ns=1;s=structure` twice on
+one anonymous None session. The driver resolved `Reading` via the type's
+`DataTypeDefinition`. Both reads returned an ordered `PlcValue::Struct` with
+`Id` 42 (`UInt32`), `Value` 0.25 (`Double`) and `Label` `sample` (`String`),
+Good status and both source and server timestamps. The 32-tag batch also
+returned this structure alongside 28 other supported values. Only
+`ExpandedNodeId`, `DataValue` and `DiagnosticInfo` returned per-item
 `Unsupported` errors.
 
 The browse test checks a separate boundary. A variable with a custom type can
 report `Unsupported(Operation::Browse)` for its metadata and still provide a
-usable address for `Connection::read`. Scripted tests check the number of
-metadata requests, the legacy dictionary fallback and missing definitions.
+usable address for `Connection::read`. The peer's `Reading` has three required
+scalar fields. Scripted tests check the number of metadata requests, the
+legacy dictionary fallback and missing definitions. Decoder and dictionary
+unit tests exercise optional masks and one-dimensional array members.

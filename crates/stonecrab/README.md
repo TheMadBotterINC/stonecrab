@@ -70,7 +70,9 @@ operations.
 | Object PLC Mapping (`PlcEntity`, `plc_entity!`, `EntityManager`, always built): a struct mapped to tags by a declarative macro or by hand, read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested |
 | Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; OPC UA typed browse since S113 |
 | OPC UA browse | interoperability-tested with open62541 |
-| OPC UA scalar custom structure reads, including legacy binary dictionaries | simulator-tested |
+| OPC UA scalar custom structures via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
+| OPC UA legacy binary dictionary lookup | simulator-tested |
+| Optional fields and one-dimensional array members in OPC UA structures | build-tested with decoder and dictionary unit tests |
 | OPC UA native change-of-state, cyclic and event subscriptions | interoperability-tested locally with open62541 on anonymous None sessions |
 | Device discovery | not supported |
 | `sensors`: synthetic profiles against the simulator | simulator-tested |

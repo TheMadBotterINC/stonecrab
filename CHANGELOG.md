@@ -11,6 +11,9 @@ specification-stage placeholder.
   dictionary. Optional fields and one-dimensional arrays of built-in types
   1–12 retain their declaration order. An unresolved value preserves its
   `typeId` and `body`. Custom structure writes and subscriptions remain unsupported.
+- **Test evidence (S119)** from 26 passing [open62541 tests](interop/open62541/README.md#s119-custom-structure-reads)
+  run locally. The driver resolved a three-field `Reading` through
+  `DataTypeDefinition` on repeated reads and in a 32-tag batch.
 - **Added (S118)** native OPC UA cyclic and event subscriptions. A cyclic
   request repeats each tag's latest sample in request order and counts skipped
   ticks. Event subscriptions select fields through `SubscribeOptions` or the

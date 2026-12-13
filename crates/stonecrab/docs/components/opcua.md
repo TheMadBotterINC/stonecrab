@@ -32,7 +32,9 @@ socket and starts no discovery.
 | Policy-None HEL/ACK, OPN Issue, CLO and counter handoff (crate-private) | interoperability-tested with open62541 |
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
-| Scalar binary custom structure reads, including legacy dictionary lookup | simulator-tested against a scripted server |
+| Scalar binary custom structure reads via `DataTypeDefinition` | interoperability-tested locally with open62541 v1.5.9 for three required scalar fields |
+| Legacy binary dictionary lookup and reuse of cached definitions | simulator-tested against a scripted server |
+| Optional fields and one-dimensional array members in custom structures | build-tested with decoder and dictionary unit tests |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
 | Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
@@ -286,6 +288,9 @@ A local namespace-zero binary `ExtensionObject` with a recognized encoding id be
 Known body, bounded by its declared byte slice and the shared 64-entry recursion budget.
 Disabled, unknown and custom identifiers retain Raw bytes at the codec boundary.
 For a custom scalar, the read path can then resolve its definition.
+The decoder maps the standard binary encoding IDs 122 (`StructureDefinition`)
+and 14844 (`StructureField`) to the pinned model's cases 101 and 103 during
+dispatch. The original encoding IDs stay in the envelope.
 Invalid fields or trailing bytes in a recognized body are errors. Known-body serialization
 and length measurement use a bounded temporary encoding of at most 16 MiB. Private
 constructors must pair each Known body with its matching encoding id.
@@ -620,8 +625,9 @@ read an unknown node and run the finite `opcua_read` example against `ns=1;s=sca
 ## Custom structure reads
 
 Read the variable by its ordinary node address. With a matching definition,
-the result is a `PlcValue::Struct`. For example, the test type `Reading` has
-the fields `Id` (`U32(42)`), `Value` (`F64(0.25)`) and `Label` (the string `sample`).
+the result is a `PlcValue::Struct`. Two reads of `ns=1;s=structure` on one
+open62541 session and a separate 32-tag batch returned the same `Reading`.
+Its fields were `Id` (`U32(42)`), `Value` (`F64(0.25)`) and `Label` (the string `sample`).
 Use `PlcStruct::fields()` for declaration order or `get("Label")` for a named
 field. The original item's status and timestamps stay attached.
 
