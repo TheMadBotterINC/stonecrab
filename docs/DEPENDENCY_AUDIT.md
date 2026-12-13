@@ -108,7 +108,7 @@ Initial review: 2026-10-27. Versions are resolved in `Cargo.lock`.
   build script in the tree is `libc`'s, which probes the target and links nothing.
 - Transitive crates in this configuration (normal graph, `transport` on): `bytes` 1.12.1
   (already audited above), `libc` 0.2.191 (MIT OR Apache-2.0), `mio` 1.2.4 (MIT),
-  `socket2` 0.6.5 (MIT OR Apache-2.0), `pin-project-lite` 0.2.17 (Apache-2.0 OR MIT);
+  `socket2` 0.6.5 (MIT OR Apache-2.0), `pin-project-lite` 0.2.19 (Apache-2.0 OR MIT);
   `windows-sys` 0.61.2 and `windows-link` 0.2.1 (MIT OR Apache-2.0) on Windows targets and
   `wasi` 0.11.1 (Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT) on WASI. Dev builds
   add `tokio-macros` 2.7.2 (MIT; `proc-macro2`, `quote` and `syn` are already present
@@ -144,7 +144,7 @@ Initial review: 2026-10-27. Versions are resolved in `Cargo.lock`.
   (callsite registry, dispatcher and `Dispatch` weak pointers). First-party code stays
   `forbid(unsafe_code)`. No native code and no build script.
 - Transitive crates in this configuration (normal graph): `tracing-core` 0.1.36 (MIT),
-  `pin-project-lite` 0.2.17 (Apache-2.0 OR MIT; already audited under tokio) and
+  `pin-project-lite` 0.2.19 (Apache-2.0 OR MIT; already audited under tokio) and
   `once_cell` 1.21.4 (below). `tracing-attributes`, `syn` 2, `quote` and `proc-macro2`
   do not appear for `tracing` (they would with `attributes`).
 - Banned crates: the D23 check finds exactly one path, `once_cell` through `tracing-core`
@@ -266,6 +266,11 @@ The workspace, generator and fuzz locks now resolve the Serde family to 1.0.230.
 The root dependency check also rejected `serde_json` 1.0.154. Updating it to
 1.0.157 cleared the three advisory findings. The package set, feature selections
 and declared version ranges are unchanged. Both dependency checks passed.
+
+On 2026-12-13 the root dependency check rejected the yanked version 0.2.17
+of `pin-project-lite`. The workspace and fuzz lockfiles now use 0.2.19.
+Only its version and checksum changed in each lockfile. Both dependency checks
+passed with the existing policies.
 
 ## serde 1.0.230 (stonecrab, feature `sensors`)
 - Purpose: the `Deserialize` derive for the sensor profile schema types (ADR-0016). Profiles
