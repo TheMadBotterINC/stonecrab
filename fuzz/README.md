@@ -54,13 +54,15 @@ shared depth bounds. See `fixtures/opcua/services/` for the positive and negativ
 body hex fixtures and their provenance.
 
 
-`fuzz_opcua_structure` (S119) reads a little-endian `u32` metadata length, that
+`fuzz_opcua_structure` (S119 and S120) reads a little-endian `u32` metadata length, that
 many metadata bytes, then one binary structure body. XML selects the `Reading`
 type in a legacy `BinarySchema` dictionary. Other metadata is a binary
 `StructureDefinition` body (encoding id 101). For each successful decode the target
 counts the returned nodes, checks the exact budget charge and tries again with
 one node too few and with a trailing byte. Every refusal must leave the budget
-unchanged. Sixteen synthetic seeds cover scalar types, optional fields, arrays,
+unchanged. The target re-encodes accepted values at the exact byte limit,
+checks that one byte less fails for nonempty bodies and requires stable bytes
+after a second decode and encode. Sixteen synthetic seeds cover scalar types, optional fields, arrays,
 invalid masks and lengths, truncated data, duplicate XML fields and a forbidden
 DTD. The binary optional-field seeds use `fixtures/opcua/services/StructureDefinition.hex`.
 

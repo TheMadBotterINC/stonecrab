@@ -409,12 +409,12 @@ fn opaque(encoding: &NodeId, bytes: &UaByteString, budget: &mut usize) -> Result
 }
 
 #[cfg(fuzzing)]
-pub(super) fn fuzz_decode(
-    definition: &[u8],
-    body: &[u8],
-    xml: bool,
-    budget: &mut usize,
-) -> Result<PlcValue> {
+fn fuzz_layout(definition: &[u8]) -> Result<Definition> {
+    let xml = definition
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(definition)
+        .trim_ascii_start()
+        .starts_with(b"<");
     let layout = if xml {
         dictionary::parse(definition, "Reading")?
     } else {
@@ -433,9 +433,23 @@ pub(super) fn fuzz_decode(
         };
         Definition::modern(&default_encoding_id.clone(), service)?
     };
-    layout
-        .ok_or_else(|| PlcError::new(ErrorKind::NotFound, "no structure definition"))?
-        .decode(body, budget)
+    layout.ok_or_else(|| PlcError::new(ErrorKind::NotFound, "no structure definition"))
+}
+
+#[cfg(fuzzing)]
+pub(super) fn fuzz_decode(definition: &[u8], body: &[u8], budget: &mut usize) -> Result<PlcValue> {
+    fuzz_layout(definition)?.decode(body, budget)
+}
+
+#[cfg(fuzzing)]
+pub(super) fn fuzz_encode(definition: &[u8], value: &PlcStruct, bytes: usize) -> Result<Vec<u8>> {
+    let layout = fuzz_layout(definition)?;
+    encode::encode(
+        &layout.fields,
+        layout.optional,
+        value,
+        &mut Budget::new(bytes),
+    )
 }
 
 #[cfg(test)]

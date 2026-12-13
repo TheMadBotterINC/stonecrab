@@ -281,12 +281,20 @@ pub fn service(bytes: &[u8]) -> core::result::Result<Decoded, ParseError> {
 /// Rejects malformed or unsupported definitions and bodies, or insufficient
 /// value-node budgets. Refused inputs leave the budget unchanged.
 pub fn structure(definition: &[u8], body: &[u8], budget: &mut usize) -> Result<crate::PlcValue> {
-    let xml = definition
-        .strip_prefix(b"\xEF\xBB\xBF")
-        .unwrap_or(definition)
-        .trim_ascii_start()
-        .starts_with(b"<");
-    super::structure::fuzz_decode(definition, body, xml, budget)
+    super::structure::fuzz_decode(definition, body, budget)
+}
+
+/// Encode the supplied fields in declaration order using the same metadata as
+/// [`structure`].
+///
+/// # Errors
+/// Rejects invalid definitions, values and insufficient byte budgets.
+pub fn encode_structure(
+    definition: &[u8],
+    value: &crate::PlcStruct,
+    bytes: usize,
+) -> Result<Vec<u8>> {
+    super::structure::fuzz_encode(definition, value, bytes)
 }
 
 type Service = (

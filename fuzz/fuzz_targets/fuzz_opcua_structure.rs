@@ -1,10 +1,10 @@
-//! Decode a custom structure using either modern binary or legacy XML metadata.
+//! Decode and encode a structure using modern binary or legacy XML metadata.
 //! The first four bytes give the little-endian metadata length. The remaining
 //! bytes after that metadata are exactly one binary structure body.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use stonecrab::opcua::fuzzing::structure;
+use stonecrab::opcua::fuzzing::{encode_structure, structure};
 use stonecrab::{ErrorKind, PlcStruct, PlcValue};
 
 fuzz_target!(|input: &[u8]| {
@@ -44,7 +44,27 @@ fuzz_target!(|input: &[u8]| {
         }
     }
     assert_eq!(budget.checked_add(nodes), Some(PlcStruct::MAX_NODES));
+
+    // A true Boolean may have arrived as any nonzero byte. Compare canonical
+    // bytes after a second pass, which also preserves floating-point NaN bits.
+    let canonical = encode_structure(definition, &parsed, body.len()).expect("exact byte budget");
+    assert_eq!(canonical.len(), body.len());
+    if let Some(short) = body.len().checked_sub(1) {
+        let error = encode_structure(definition, &parsed, short).expect_err("one byte short");
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit);
+    }
     drop(parsed);
+    let mut exact = nodes;
+    let PlcValue::Struct(again) = structure(definition, &canonical, &mut exact).expect("reread")
+    else {
+        panic!("expected a decoded structure");
+    };
+    assert_eq!(exact, 0);
+    assert_eq!(
+        encode_structure(definition, &again, body.len()).expect("rewrite"),
+        canonical
+    );
+    drop(again);
 
     // Failure must be atomic, both before and after reading the last field.
     let insufficient = nodes.checked_sub(1).expect("structure root");
