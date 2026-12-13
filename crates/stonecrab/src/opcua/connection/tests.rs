@@ -1399,3 +1399,67 @@ fn opcua_close_admission_prevents_an_expired_session_from_starting_recovery() {
 
 #[path = "reconnect_tests.rs"]
 mod reconnect_tests;
+
+#[tokio::test]
+#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
+    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(crate::transport::SystemClock::default());
+    let driver = OpcuaDriver::new().with_clock(Arc::clone(&clock));
+    let config = driver.parse_config(&uri).unwrap();
+    let deadline = || Deadline::after(clock.now(), Duration::from_secs(5)).unwrap();
+    let cancel = CancellationToken::new();
+    let session = Arc::new(
+        driver
+            .open_session(&config, deadline(), &cancel)
+            .await
+            .unwrap(),
+    );
+    let request = crate::SubscribeRequest::builder(
+        *config.limits(),
+        crate::SubscriptionKind::ChangeOfState,
+        crate::QueuePolicy::Backpressure,
+    )
+    .tag_with_options(
+        Tag::new(
+            TagId::new("counter").unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;s=counter;UDINT").unwrap()),
+        ),
+        crate::SubscribeOptions::default().with_sampling_interval(Duration::from_millis(250)),
+    )
+    .tag(Tag::new(
+        TagId::new("missing").unwrap(),
+        Arc::new(OpcuaAddress::parse("ns=1;s=missing").unwrap()),
+    ))
+    .build()
+    .unwrap();
+    let mut stream =
+        crate::opcua::pump::subscribe(Arc::clone(&session), Arc::clone(&clock), &config, request)
+            .await
+            .unwrap();
+    assert_eq!(stream.mode(), crate::SubscriptionMode::Native);
+    assert_eq!(stream.refused().len(), 1);
+    let missing = stream
+        .refused()
+        .get(&TagId::new("missing").unwrap())
+        .unwrap();
+    assert_eq!(missing.status().unwrap().code(), 0x8034_0000);
+    let mut values = Vec::new();
+    for _ in 0..2 {
+        let next = tokio::time::timeout(Duration::from_secs(6), stream.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let item = next.unwrap_or_else(|| panic!("Publish stopped: {:?}", stream.end_reason()));
+        assert_eq!(item.tag().as_str(), "counter");
+        assert_eq!(item.status().unwrap().code(), 0);
+        assert!(item.source_time().is_some() && item.server_time().is_some());
+        let PlcValue::U32(value) = item.outcome().as_ref().unwrap() else {
+            panic!("expected UInt32 counter")
+        };
+        values.push(*value);
+    }
+    assert!(values.first() < values.last());
+    assert_eq!(stream.unsubscribe(), crate::LossCounters::default());
+    session.close(deadline(), &cancel).await.unwrap();
+}

@@ -351,11 +351,17 @@ failures, dropped/cancelled/concurrent renewal, full-table backpressure, close/r
 races, metadata cache reset and Unknown without replay for an in-flight write. Native
 sequence wrap and forced delayed old-token overlap remain independently UNVERIFIED.
 
-### S112 browse walk
+### Typed browse and data change checks
 
-The current gate selects exactly 21 tests. The added
-`opcua_interop_browse_walks_the_test_namespace` calls the private S112 connection
-path, walks the Interop namespace, verifies counter and scalar/Int32 nodes, and
-checks a bounded Objects walk reports truncation. Public browse capability waits
-for typed variable metadata in S113. Deterministic tests cover continuation paging,
-release and interrupted exchanges; this native case proves namespace interoperability.
+The gate selects exactly 22 tests. The S113 public browse case walks the Interop
+namespace, verifies typed addresses, access and array dimensions, then reads every
+variable through the discovered address. Unsupported wire types return per-item
+errors. A separate Objects walk checks truncation under a one-node budget.
+
+The S115 test `opcua_interop_change_of_state_subscription_reports_the_counter`
+opens a dedicated Session. It requests the counter and a missing node in the
+same subscription. The missing tag must report BadNodeIdUnknown. Two successive
+counter values must increase and carry Good status and both timestamps.
+The receiver drives Publish and the test closes the Session with subscription
+deletion enabled. The Rust path is compiled only for tests with `testkit`.
+Public OPC UA subscriptions still require shared-session routing and deletion.
