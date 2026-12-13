@@ -178,6 +178,7 @@ src/opcua/lane/tests.rs
 src/opcua/lane.rs
 src/opcua/lifecycle_tests.rs
 src/opcua/options.rs
+src/opcua/pump/cyclic.rs
 src/opcua/pump/delivery_tests.rs
 src/opcua/pump/exchange/tests.rs
 src/opcua/pump/exchange.rs

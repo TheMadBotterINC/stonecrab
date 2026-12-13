@@ -25,8 +25,8 @@ use crate::{
 /// A snapshot: the counters only grow while the subscription lives, and
 /// [`Subscription::unsubscribe`] returns the final values. Which counter a policy feeds is
 /// documented on [`QueuePolicy`]; [`QueuePolicy::Backpressure`] loses nothing and leaves
-/// `dropped` and `coalesced` at zero. `skipped` counts samples a polling subscription did
-/// not take, whatever the policy.
+/// `dropped` and `coalesced` at zero. `skipped` counts polling samples and cyclic reporting
+/// ticks missed while the caller was unavailable, whatever the queue policy.
 ///
 /// # Compatibility: docs/parity/core.md#CORE-SUBSCRIPTION
 /// A Stonecrab addition: upstream counts no lost events.
@@ -44,7 +44,7 @@ pub struct LossCounters {
     pub dropped: u64,
     /// Pending events replaced by a newer event for the same tag.
     pub coalesced: u64,
-    /// Ticks of a polling subscription that came due and were not sampled: the previous
+    /// Missed native cyclic reporting ticks and missed polling samples. The previous
     /// read was still running, the consumer was not waiting for an event, the connection's
     /// single in-flight slot was taken, or the link was being re-established. A skipped
     /// tick is never made up later (SPEC.md: skip missed ticks instead of flooding a
@@ -741,13 +741,13 @@ impl SubscriptionSender {
         queue.receiver_gone || queue.sender_gone
     }
 
-    /// Count `ticks` samples that a polling producer did not take, in
+    /// Count `ticks` missed sampling or reporting periods in
     /// [`LossCounters::skipped`].
     ///
     /// A polling producer calls it for every tick that came due while it could not sample:
     /// its previous read was still running, its consumer was not waiting, or the
     /// connection could not serve the read. The tick is not made up later.
-    #[cfg(any(feature = "sim", feature = "modbus"))]
+    #[cfg(any(feature = "sim", feature = "modbus", feature = "opcua"))]
     pub(crate) fn count_skipped(&self, ticks: u64) {
         let mut queue = self.shared.lock();
         queue.loss.skipped = queue.loss.skipped.saturating_add(ticks);

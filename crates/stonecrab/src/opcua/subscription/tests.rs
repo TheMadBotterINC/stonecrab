@@ -347,3 +347,31 @@ fn opcua_event_notifier_cannot_be_an_array_slice() {
         ErrorKind::InvalidConfig
     );
 }
+
+#[test]
+fn opcua_cyclic_reporting_bounds_publish_without_overriding_requested_sampling() {
+    let period = Duration::from_millis(250);
+    let cyclic = |ms| {
+        builder(SubscriptionKind::Cyclic(period))
+            .tag_with_options(
+                tag(1),
+                SubscribeOptions::default().with_sampling_interval(Duration::from_millis(ms)),
+            )
+            .build()
+            .unwrap()
+    };
+    let slow = cyclic(500);
+    assert_eq!(interval(&slow), period);
+    let items = nodes(&slow, 1, Duration::from_millis(180), &[]).unwrap();
+    let item = items.first().unwrap();
+    assert_eq!(
+        item.monitoring_mode,
+        MonitoringMode::MonitoringModeReporting
+    );
+    assert_eq!(
+        item.requested_parameters.sampling_interval.to_bits(),
+        500_f64.to_bits()
+    );
+    assert_eq!(interval(&cyclic(50)), Duration::from_millis(50));
+    assert_eq!(interval(&cyclic(0)), Duration::ZERO);
+}

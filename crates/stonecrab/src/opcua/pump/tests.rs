@@ -557,3 +557,105 @@ fn opcua_dropping_pending_monitored_items_leaves_one_resumable_delete() {
     assert!(rig.session.pump.lock().deleting.is_empty());
     assert!(!rig.session.lane.is_failed());
 }
+
+fn cyclic_request(period: Duration, queue: QueuePolicy) -> SubscribeRequest {
+    let mut builder = SubscribeRequest::builder(
+        ResourceLimits::builder().build().unwrap(),
+        SubscriptionKind::Cyclic(period),
+        queue,
+    );
+    for id in ["first", "second"] {
+        builder = builder.tag(Tag::new(
+            TagId::new(id).unwrap(),
+            Arc::new(OpcuaAddress::parse("ns=1;i=42;UDINT").unwrap()),
+        ));
+    }
+    builder.build().unwrap()
+}
+
+#[test]
+fn opcua_cyclic_overflow_and_queue_budget_mismatch_fail_before_io() {
+    let mut rig = Rig::new(|_| panic!("admission must be local"));
+    let invalid = cyclic_request(Duration::MAX, QueuePolicy::Backpressure);
+    assert_eq!(
+        rig.start(invalid).unwrap_err().kind(),
+        ErrorKind::InvalidConfig
+    );
+    rig.config = ConnectionConfig::builder("opcua", rig.config.endpoint().clone())
+        .driver_options(Arc::clone(rig.config.driver_options().unwrap()))
+        .limits(
+            ResourceLimits::builder()
+                .max_queued_events(1)
+                .build()
+                .unwrap(),
+        )
+        .build()
+        .unwrap();
+    let oversized = cyclic_request(Duration::from_millis(25), QueuePolicy::CoalesceLatest);
+    assert_eq!(
+        rig.start(oversized).unwrap_err().kind(),
+        ErrorKind::ResourceLimit
+    );
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 0);
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only subscription setup and Publish may be sent by these receivers"
+)]
+fn cyclic_peer(mut response: impl FnMut(u32) -> Reaction + Send + 'static) -> Rig {
+    Rig::new(move |service| match service {
+        Service::CreateSubscriptionRequest {
+            request_header,
+            requested_publishing_interval,
+            ..
+        } => {
+            assert_eq!(requested_publishing_interval.to_bits(), 25_f64.to_bits());
+            create(request_header.request_handle, 100.0)
+        }
+        Service::CreateMonitoredItemsRequest {
+            request_header,
+            items_to_create,
+            ..
+        } => {
+            for item in items_to_create.unwrap() {
+                assert_eq!(
+                    item.requested_parameters.sampling_interval.to_bits(),
+                    100_f64.to_bits()
+                );
+            }
+            monitored(request_header.request_handle, &[0, 0])
+        }
+        Service::PublishRequest { request_header, .. } => response(request_header.request_handle),
+        _ => panic!("unexpected request"),
+    })
+}
+
+#[test]
+// covers: OPCUA-OP-SUBSCRIBE-CYCLIC
+fn opcua_cyclic_tags_re_report_the_last_value_every_interval() {
+    let rig = cyclic_peer(|handle| {
+        if handle == 6 {
+            publish(handle)
+        } else {
+            Reaction::Silence
+        }
+    });
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    let sample = rig.clock.now();
+    for tick in 1..=4 {
+        let event = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+        assert_eq!(event.tag().as_str(), "second");
+        assert_eq!(event.outcome().as_ref().unwrap(), &PlcValue::U32(42));
+        assert_eq!(event.sampled_at(), sample);
+        assert_eq!(
+            rig.clock.now().duration_since(sample),
+            period.saturating_mul(tick)
+        );
+    }
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 4);
+    assert_eq!(stream.loss(), crate::LossCounters::default());
+}

@@ -16,12 +16,18 @@ use crate::opcua::generated::timestamps_to_return::TimestampsToReturn;
 use crate::opcua::{event, read, service};
 use crate::{ErrorKind, PlcError, Result, SubscribeOptions, SubscribeRequest};
 
-/// Only explicit intervals compete. A slow tag alone may request more than a second.
+/// The reporting period bounds the requested publishing interval. Explicit
+/// sampling intervals can request faster updates, including zero (fastest).
 pub(super) fn interval(request: &SubscribeRequest) -> Duration {
+    let cyclic = match request.kind() {
+        crate::SubscriptionKind::Cyclic(period) => Some(period),
+        crate::SubscriptionKind::ChangeOfState | crate::SubscriptionKind::Event => None,
+    };
     request
         .items()
         .iter()
         .filter_map(|tag| request.options(tag.id())?.sampling_interval())
+        .chain(cyclic)
         .min()
         .unwrap_or(Duration::from_secs(1))
 }

@@ -299,7 +299,7 @@ impl OpcuaConnection {
             let default = Deadline::after(started, self.request_timeout)?;
             let deadline = request.deadline().map_or(default, |d| d.min(default));
             let cancel = request.cancel().cloned().unwrap_or_default();
-            let plan = crate::opcua::pump::plan(&self.config, request)?;
+            let plan = crate::opcua::pump::plan(&self.config, request, started)?;
             let session = self.ready(deadline, &cancel).await?;
             let subscribe =
                 crate::opcua::pump::start(session, Arc::clone(&self.clock), &self.config, plan);

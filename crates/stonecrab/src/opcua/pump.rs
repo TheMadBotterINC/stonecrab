@@ -10,6 +10,7 @@ use std::future::poll_fn;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
+mod cyclic;
 mod exchange;
 mod registry;
 pub(super) use registry::Hub;
@@ -41,6 +42,7 @@ struct Stream {
 
 enum Reporting {
     Changes,
+    Cyclic(cyclic::Latest),
     Events(Vec<Vec<String>>),
 }
 
@@ -52,12 +54,24 @@ pub(super) struct Plan {
     reporting: Reporting,
 }
 
-pub(super) fn plan(config: &ConnectionConfig, request: SubscribeRequest) -> Result<Plan> {
+pub(super) fn plan(
+    config: &ConnectionConfig,
+    request: SubscribeRequest,
+    now: Instant,
+) -> Result<Plan> {
     let limits = *config.limits();
     if request.items().len() > limits.max_items_per_request().get() {
         return Err(PlcError::new(
             ErrorKind::ResourceLimit,
             "too many monitored items",
+        ));
+    }
+    if request.queue() == crate::QueuePolicy::CoalesceLatest
+        && request.items().len() > limits.max_queued_events().get()
+    {
+        return Err(PlcError::new(
+            ErrorKind::ResourceLimit,
+            "coalescing requires one local queue slot per monitored tag",
         ));
     }
     let options = config
@@ -70,11 +84,9 @@ pub(super) fn plan(config: &ConnectionConfig, request: SubscribeRequest) -> Resu
         crate::SubscriptionKind::Event => {
             Reporting::Events(event::fields(&request, limits.max_buffered_bytes().get())?)
         }
-        crate::SubscriptionKind::Cyclic(_) => {
-            return Err(PlcError::new(
-                ErrorKind::Unsupported(Operation::Subscribe),
-                "cyclic subscriptions unavailable",
-            ));
+        crate::SubscriptionKind::Cyclic(period) => {
+            let _first_tick = Deadline::after(now, period)?;
+            Reporting::Cyclic(cyclic::Latest::default())
         }
     };
     let nodes = subscription::nodes(
@@ -83,7 +95,7 @@ pub(super) fn plan(config: &ConnectionConfig, request: SubscribeRequest) -> Resu
         interval,
         match &reporting {
             Reporting::Events(fields) => fields,
-            Reporting::Changes => &[],
+            Reporting::Changes | Reporting::Cyclic(_) => &[],
         },
     )?;
     if limits.max_pending_requests().get() < 2 {
@@ -108,7 +120,8 @@ pub(super) async fn subscribe(
     config: &ConnectionConfig,
     request: SubscribeRequest,
 ) -> Result<Subscription> {
-    start(session, clock, config, plan(config, request)?).await
+    let plan = plan(config, request, clock.now())?;
+    start(session, clock, config, plan).await
 }
 
 pub(super) async fn start(
@@ -207,6 +220,12 @@ pub(super) async fn start(
         session.flush_deletes(deadline, &cancel).await?;
         return Ok(receiver);
     }
+    let mut schedule = match request.kind() {
+        crate::SubscriptionKind::Cyclic(period) => {
+            Some(cyclic::Schedule::new(period, clock.now())?)
+        }
+        crate::SubscriptionKind::ChangeOfState | crate::SubscriptionKind::Event => None,
+    };
     let stream = Stream {
         id,
         revised,
@@ -227,6 +246,9 @@ pub(super) async fn start(
         let mut listener = ticket.session.pump.listen();
         poll_fn(|cx| {
             if producer.abandoned() {
+                if let Some(schedule) = &mut schedule {
+                    schedule.pause();
+                }
                 listener.clear();
                 producer.end();
                 return Poll::Pending;
@@ -236,6 +258,11 @@ pub(super) async fn start(
             let pump = &ticket.session.pump;
             if pump.lock().routes.contains_key(&id) {
                 ticket.session.step(true, cx);
+                if let Some(schedule) = &mut schedule
+                    && let Err(error) = schedule.poll(&ticket, cx)
+                {
+                    pump.remove(id, Some(error.kind()));
+                }
             }
             if pump.lock().routes.contains_key(&id) {
                 Poll::Pending
@@ -375,6 +402,16 @@ impl Stream {
                 // Overflow only has meaning when the InfoType bits specify DataValue.
                 if item.value.status.unwrap_or_default().0 & 0x0c80 == 0x0480 {
                     sender.record_native_loss(1, 0, 0);
+                }
+                if let Reporting::Cyclic(latest) = &mut self.reporting {
+                    latest.update(
+                        item.client_handle,
+                        tag.clone(),
+                        item.value,
+                        sampled,
+                        *data_type,
+                    );
+                    continue;
                 }
                 sender
                     .send(read::item(
