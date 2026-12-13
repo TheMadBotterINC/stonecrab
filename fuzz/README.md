@@ -57,7 +57,9 @@ body hex fixtures and their provenance.
 `fuzz_opcua_structure` (S119 and S120) reads a little-endian `u32` metadata length, that
 many metadata bytes, then one binary structure body. XML selects the `Reading`
 type in a legacy `BinarySchema` dictionary. Other metadata is a binary
-`StructureDefinition` body (encoding id 101). For each successful decode the target
+`StructureDefinition` body (encoding id 101). The raw body must fit the 16 MiB
+binary `ByteString` limit. Larger inputs must return `ResourceLimit` without
+consuming any nodes. For each successful decode the target
 counts the returned nodes, checks the exact budget charge and tries again with
 one node too few and with a trailing byte. Every refusal must leave the budget
 unchanged. The target re-encodes accepted values at the exact byte limit,

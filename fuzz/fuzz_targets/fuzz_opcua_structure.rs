@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use stonecrab::opcua::fuzzing::{encode_structure, structure};
+use stonecrab::opcua::fuzzing::{MAX_STRUCTURE_BODY, encode_structure, structure};
 use stonecrab::{ErrorKind, PlcStruct, PlcValue};
 
 fuzz_target!(|input: &[u8]| {
@@ -18,6 +18,12 @@ fuzz_target!(|input: &[u8]| {
         return;
     };
     let mut budget = PlcStruct::MAX_NODES;
+    if body.len() > MAX_STRUCTURE_BODY {
+        let error = structure(definition, body, &mut budget).expect_err("oversized envelope");
+        assert_eq!(error.kind(), ErrorKind::ResourceLimit);
+        assert_eq!(budget, PlcStruct::MAX_NODES);
+        return;
+    }
     let Ok(value) = structure(definition, body, &mut budget) else {
         assert_eq!(budget, PlcStruct::MAX_NODES);
         return;
