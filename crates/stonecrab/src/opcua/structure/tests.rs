@@ -1,4 +1,4 @@
-//! A strict server transcript for type lookup through the public Read API.
+//! Strict server transcripts for structure lookup through the public Read and Write APIs.
 use super::*;
 use crate::codec::BoundedReader;
 use crate::opcua::codec::{DateTime, Identifier, LocalizedText, StatusCode, Variant};
@@ -11,6 +11,8 @@ use crate::opcua::service::{decode_service, encode_service};
 use crate::opcua::{OpcuaAddress, OpcuaDriver};
 use crate::testkit::{FakeClock, FakeTransportFactory, Reaction, Script, Step, block_on_with};
 use crate::{Connection, Driver, ReadRequest, ReadResponse, Tag, TagId};
+
+mod write;
 
 const fn id(number: u32) -> NodeId {
     NodeId::numeric(1, number)
@@ -78,6 +80,9 @@ fn expected(value: u32) -> PlcValue {
 
 enum Reply {
     Read(u32, u32, Vec<DataValue>),
+    Attributes(u32, Vec<DataValue>),
+    Write(Vec<(u32, DataValue)>),
+    LostWrite(Vec<(u32, DataValue)>),
     Link(u32, u32, Option<u32>),
     BadSequence,
     Close,
@@ -93,6 +98,14 @@ impl Reply {
         )
         .unwrap();
         let (code, answer) = match self {
+            Self::Attributes(node, results) => {
+                (634, write::metadata(request, node, results, header))
+            }
+            Self::Write(values) => return Some(write::acknowledge(request, &values, handle)),
+            Self::LostWrite(values) => {
+                write::check_write(request, &values);
+                return None;
+            }
             Self::Read(node, attribute, results) => {
                 let Service::ReadRequest {
                     nodes_to_read: Some(queries),
@@ -126,7 +139,7 @@ impl Reply {
                 let [query] = queries.as_slice() else {
                     panic!("one relation")
                 };
-                let forward = relation == 39;
+                let forward = matches!(relation, 38 | 39);
                 assert_eq!(query.node_id, id(source));
                 assert_eq!(query.reference_type_id, NodeId::numeric(0, relation));
                 assert_eq!(
@@ -138,14 +151,27 @@ impl Reply {
                     }
                 );
                 assert!(!query.include_subtypes);
+                let (browse_name, node_class) = if relation == 38 {
+                    assert_eq!(query.node_class_mask, 1);
+                    assert_eq!(query.result_mask, 15);
+                    (
+                        QualifiedName {
+                            namespace_index: 0,
+                            name: UaString::new("Default Binary"),
+                        },
+                        NodeClass::NodeClassObject,
+                    )
+                } else {
+                    (QualifiedName::default(), NodeClass::NodeClassVariable)
+                };
                 let references = target.map(|number| {
                     vec![ReferenceDescription {
                         reference_type_id: query.reference_type_id.clone(),
                         is_forward: forward,
                         node_id: ExpandedNodeId::local(id(number)),
-                        browse_name: QualifiedName::default(),
+                        browse_name,
                         display_name: LocalizedText::default(),
-                        node_class: NodeClass::NodeClassVariable,
+                        node_class,
                         type_definition: ExpandedNodeId::local(NodeId::numeric(0, 0)),
                     }]
                 });
@@ -181,6 +207,10 @@ struct Peer {
 
 impl Peer {
     fn new(replies: Vec<Reply>) -> Self {
+        Self::connect(replies, "read-only")
+    }
+
+    fn connect(replies: Vec<Reply>, access: &str) -> Self {
         let clock = FakeClock::default();
         let factory = FakeTransportFactory::new(clock.clone());
         let server_clock = clock.clone();
@@ -223,7 +253,9 @@ impl Peer {
             .with_clock(Arc::new(clock.clone()))
             .with_transport_factory(Arc::new(factory));
         let config = driver
-            .parse_config("opcua://fake:4840/path?security-policy=NONE&request-timeout-ms=25")
+            .parse_config(&format!(
+                "opcua://fake:4840/path?security-policy=NONE&request-timeout-ms=25&access={access}"
+            ))
             .unwrap();
         let connection = block_on_with(&clock, driver.connect(config)).unwrap();
         Self {
