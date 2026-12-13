@@ -1,7 +1,5 @@
-//! The entry points of `fuzz_opcua_connection_string`, `fuzz_opcua_decode` and
-//! `fuzz_opcua_frame`, compiled only under cargo-fuzz's `--cfg fuzzing`: the connection string
-//! parser, the recursive types of the binary encoding and the framer are crate-private until
-//! slices S91, S88 and S90, and the fuzz workspace can reach only public items.
+//! Entry points for the separate fuzz workspace to reach private OPC UA codecs
+//! and driver logic. Compiled only under cargo-fuzz's `--cfg fuzzing`.
 
 use bytes::BytesMut;
 
@@ -274,6 +272,21 @@ pub fn service(bytes: &[u8]) -> core::result::Result<Decoded, ParseError> {
         });
     }
     round_trip(bytes, parse_service, serialize_service, measure_service)
+}
+
+/// Decode one binary structure using a `StructureDefinition` body or the
+/// `Reading` type from a legacy XML dictionary.
+///
+/// # Errors
+/// Rejects malformed or unsupported definitions and bodies, or insufficient
+/// value-node budgets. Refused inputs leave the budget unchanged.
+pub fn structure(definition: &[u8], body: &[u8], budget: &mut usize) -> Result<crate::PlcValue> {
+    let xml = definition
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(definition)
+        .trim_ascii_start()
+        .starts_with(b"<");
+    super::structure::fuzz_decode(definition, body, xml, budget)
 }
 
 type Service = (
