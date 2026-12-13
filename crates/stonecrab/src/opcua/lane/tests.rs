@@ -8,7 +8,7 @@ use crate::codec::BoundedReader;
 use crate::opcua::codec::{DateTime, Depth, UaString};
 use crate::opcua::codec::{Scalar, VariantValue};
 use crate::opcua::generated::timestamps_to_return::TimestampsToReturn;
-use crate::opcua::service::StatusFault;
+use crate::opcua::service::{StatusFault, decode_service};
 use crate::testkit::{
     FakeClock, FakeTransport, FakeTransportProbe, Reaction, Script, Step, block_on_with,
 };
@@ -342,6 +342,38 @@ fn opcua_a_service_fault_is_a_device_error_with_the_status_name() {
             "service faults leave the channel usable"
         );
     }
+}
+
+#[test]
+fn opcua_a_foreign_service_fault_is_rejected_before_status_conversion() {
+    let fault = service_fault(2, 0x8001_0000);
+    let problem = decode_service(&fault).unwrap_err();
+    assert_eq!(problem.kind(), ErrorKind::DeviceException);
+    assert_eq!(status_source(&problem).code, 0x8001_0000);
+
+    let rig = Rig::new(
+        Script::strict(vec![Step::respond(move |_| {
+            Some(message(1, 1, 17, 29, &fault))
+        })]),
+        1,
+    );
+    let problem = ready(&mut rig.request()).unwrap_err();
+    assert_eq!(problem.kind(), ErrorKind::MalformedData);
+    assert!(problem.to_string().contains("foreign response handle"));
+    assert!(!rig.lane.is_failed());
+
+    let rig = scheduled(Script::strict(vec![Step::respond(|_| {
+        Some(crate::opcua::responder::open(
+            1,
+            1,
+            17,
+            &service_fault(2, 0x8001_0000),
+        ))
+    })]));
+    let problem = ready(&mut rig.request()).unwrap_err();
+    assert_eq!(problem.kind(), ErrorKind::MalformedData);
+    assert!(problem.to_string().contains("foreign response handle"));
+    assert!(rig.lane.is_failed());
 }
 
 #[test]

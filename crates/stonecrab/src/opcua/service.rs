@@ -46,6 +46,64 @@ pub(super) fn encode_service(id: u32, service: &Service, max: usize) -> Result<B
 }
 
 pub(super) fn decode_service(body: &[u8]) -> Result<Service> {
+    parse_service(body).and_then(check_fault)
+}
+
+/// Check the echoed handle before converting a `ServiceFault` into a device error.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "validate headers of supported session/data responses; callers reject wrong service types"
+)]
+pub(super) fn decode_response(body: &[u8], expected_handle: u32) -> Result<Service> {
+    let service = parse_service(body)?;
+    let header = match &service {
+        Service::ServiceFault { response_header }
+        | Service::OpenSecureChannelResponse {
+            response_header, ..
+        }
+        | Service::GetEndpointsResponse {
+            response_header, ..
+        }
+        | Service::CreateSessionResponse {
+            response_header, ..
+        }
+        | Service::ActivateSessionResponse {
+            response_header, ..
+        }
+        | Service::CloseSessionResponse { response_header }
+        | Service::ReadResponse {
+            response_header, ..
+        }
+        | Service::WriteResponse {
+            response_header, ..
+        }
+        | Service::BrowseResponse {
+            response_header, ..
+        }
+        | Service::BrowseNextResponse {
+            response_header, ..
+        }
+        | Service::CreateSubscriptionResponse {
+            response_header, ..
+        }
+        | Service::CreateMonitoredItemsResponse {
+            response_header, ..
+        }
+        | Service::PublishResponse {
+            response_header, ..
+        }
+        | Service::DeleteSubscriptionsResponse {
+            response_header, ..
+        } => Some(response_header),
+        _ => None,
+    };
+    if header.is_some_and(|header| header.request_handle != expected_handle) {
+        return Err(error(ErrorKind::MalformedData, "foreign response handle"));
+    }
+    check_fault(service)
+}
+
+fn parse_service(body: &[u8]) -> Result<Service> {
     let mut reader = BoundedReader::new(body);
     let id = NodeId::parse(&mut reader, Depth::new())?;
     let Identifier::Numeric(id_value) = id.identifier else {
@@ -64,6 +122,10 @@ pub(super) fn decode_service(body: &[u8]) -> Result<Service> {
         .map_err(|_range| error(ErrorKind::MalformedData, "service encoding id out of range"))?;
     let service = Service::parse(&mut reader, Depth::new(), id)?;
     reader.expect_eof()?;
+    Ok(service)
+}
+
+fn check_fault(service: Service) -> Result<Service> {
     if let Service::ServiceFault { response_header } = &service {
         return Err(status_error(response_header.service_result));
     }

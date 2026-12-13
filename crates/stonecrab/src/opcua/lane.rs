@@ -26,7 +26,7 @@ use crate::opcua::codec::{NodeId, UaByteString};
 use crate::opcua::frame::{Body, ChunkType, Frame, SecureChunk, SequenceHeader};
 use crate::opcua::generated::extension_object_definition::ExtensionObjectDefinition as Service;
 use crate::opcua::generated::request_header::RequestHeader;
-use crate::opcua::service::{decode_service, encode_service, request_header, status_error};
+use crate::opcua::service::{decode_response, encode_service, request_header, status_error};
 use crate::opcua::wire::Wire;
 use crate::{CancellationToken, Clock, Deadline, ErrorKind, OpFuture, PlcError, Result};
 
@@ -467,15 +467,9 @@ impl Lane {
         }
     }
 
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "validate headers of supported session/data responses; callers reject wrong service types"
-    )]
     fn dispatch(&self, frame: Frame) -> Result<()> {
-        if let Body::Error(server) = frame.body {
-            return Err(status_error(server.error));
-        }
         let chunk = match frame.body {
+            Body::Error(server) => return Err(status_error(server.error)),
             Body::Message(chunk) => {
                 let mut state = self.lock();
                 self.accept_token(&mut state, chunk.channel_id, chunk.token_id)?;
@@ -487,7 +481,7 @@ impl Lane {
                 sequence: chunk.sequence,
                 body: chunk.body,
             },
-            _ => {
+            Body::Hello(_) | Body::Acknowledge(_) | Body::Close(_) => {
                 return Err(error(
                     ErrorKind::MalformedData,
                     "expected a service message",
@@ -536,52 +530,7 @@ impl Lane {
         else {
             return Ok(());
         };
-        pending.reply = Some(decode_service(&body).and_then(|service| {
-            let header = match &service {
-                Service::OpenSecureChannelResponse {
-                    response_header, ..
-                }
-                | Service::GetEndpointsResponse {
-                    response_header, ..
-                }
-                | Service::CreateSessionResponse {
-                    response_header, ..
-                }
-                | Service::ActivateSessionResponse {
-                    response_header, ..
-                }
-                | Service::CloseSessionResponse { response_header }
-                | Service::ReadResponse {
-                    response_header, ..
-                }
-                | Service::WriteResponse {
-                    response_header, ..
-                }
-                | Service::BrowseResponse {
-                    response_header, ..
-                }
-                | Service::BrowseNextResponse {
-                    response_header, ..
-                }
-                | Service::CreateSubscriptionResponse {
-                    response_header, ..
-                }
-                | Service::CreateMonitoredItemsResponse {
-                    response_header, ..
-                }
-                | Service::PublishResponse {
-                    response_header, ..
-                }
-                | Service::DeleteSubscriptionsResponse {
-                    response_header, ..
-                } => Some(response_header),
-                _ => None,
-            };
-            if header.is_some_and(|header| header.request_handle != chunk.sequence.request_id) {
-                return Err(error(ErrorKind::MalformedData, "foreign response handle"));
-            }
-            Ok(service)
-        }));
+        pending.reply = Some(decode_response(&body, chunk.sequence.request_id));
         drop(state);
         Ok(())
     }
