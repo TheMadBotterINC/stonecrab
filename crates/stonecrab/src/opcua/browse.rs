@@ -362,7 +362,12 @@ impl Walk {
 
     fn failure(&mut self, work: &Work, error: ItemError) -> std::result::Result<(), ItemError> {
         if let Some(index) = work.index {
-            if let Some(node) = self.nodes.get_mut(index) {
+            // Metadata is read before expansion. Keep its status if both operations fail.
+            if let Some(node) = self
+                .nodes
+                .get_mut(index)
+                .filter(|node| node.error().is_none())
+            {
                 *node = node.clone().with_error(error);
             }
             Ok(())

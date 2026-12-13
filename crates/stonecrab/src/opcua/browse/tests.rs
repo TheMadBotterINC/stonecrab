@@ -773,6 +773,30 @@ fn opcua_browse_remote_identifiers_invalid_names_and_source_mapping_are_explicit
 }
 
 #[test]
+fn opcua_browse_metadata_failure_survives_a_later_expansion_refusal() {
+    let mut calls = 0;
+    let rig = Rig::new("", move |_, handle| {
+        calls += 1;
+        match calls {
+            1 => {
+                let mut variable = child(65535);
+                variable.node_class = NodeClass::NodeClassVariable;
+                page(handle, false, vec![result(b"", vec![variable, child(2)])])
+            }
+            2 => Reaction::Reply(service_fault(handle, 0x801F_0000)),
+            3 => page(handle, false, vec![result(b"", vec![])]),
+            _ => panic!("unexpected expansion"),
+        }
+    });
+    let response = rig.browse("");
+    let nodes = response.items()[0].outcome().as_ref().unwrap();
+    let error = nodes[0].error().unwrap();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
+    assert_eq!(error.status().unwrap().code(), 0x8034_0000);
+    assert!(nodes[1].error().is_none());
+}
+
+#[test]
 fn opcua_browse_service_status_releases_known_point_and_marks_only_the_refused_node() {
     let mut calls = 0;
     let rig = Rig::new("", move |service, handle| {

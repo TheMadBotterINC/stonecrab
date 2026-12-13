@@ -79,14 +79,15 @@ impl BrowseNode {
         self
     }
 
-    /// Retain a failure to expand this node while preserving successful siblings.
+    /// Retain a failure to describe or expand this node while preserving successful siblings.
     #[must_use]
     pub fn with_error(mut self, error: ItemError) -> Self {
         self.error = Some(Arc::new(error));
         self
     }
 
-    /// Failure encountered when expanding this node, including its original status.
+    /// Failure encountered when describing or expanding this node, including its original status.
+    /// OPC UA retains the first failure when both operations fail.
     #[must_use]
     pub fn error(&self) -> Option<&ItemError> {
         self.error.as_deref()
