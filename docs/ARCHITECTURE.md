@@ -9,8 +9,8 @@ are those of SPEC.md 'Delivery milestones', slices those of
 [`ALPHA_PLAN.md`](./ALPHA_PLAN.md)). The upstream baseline is pinned in
 `upstream/manifest.toml`; M0 is not complete. Support levels per capability are in
 [`COMPATIBILITY.md`](./COMPATIBILITY.md). S97 accepts [ADR-0034](./adr/0034-opcua-client-design.md)
-and reconciles OPC UA contracts below. Current behavior is stated through S96;
-accepted renewal, reconnect, browse and native-subscription targets retain their later slices.
+and reconciles OPC UA contracts below. S113 exposes bounded typed OPC UA browse alongside renewal and reconnect.
+Native OPC UA subscriptions remain planned.
 
 This document is the diagram set for the crate. It is organized from the outside in: module map first, then the public contract at the crate root (the core), then the layers beneath it, then the dynamic behavior (state machines and sequences) that the static diagrams cannot show.
 
@@ -54,7 +54,7 @@ flowchart TB
         subgraph drivers["Driver modules"]
             SIM["<b>stonecrab::sim</b><br/>feature sim<br/>simulated device + scripted failures"]
             MODBUS["<b>stonecrab::modbus</b><br/>feature modbus<br/>Modbus TCP over one PDU implementation"]
-            OPCUA["<b>stonecrab::opcua</b><br/>opt-in feature opcua<br/>None sessions + read (S96)<br/>secure sessions , browse , native subscriptions planned"]
+            OPCUA["<b>stonecrab::opcua</b><br/>opt-in feature opcua<br/>secure sessions, read, write and browse<br/>native subscriptions planned"]
             EIP["<b>eip</b> (deferred)<br/>EtherNet/IP incl. Logix"]
             S7["<b>s7</b> (deferred)<br/>Siemens S7"]
             REST["<b>...</b> (deferred)<br/>ADS , SLMP , KNX , BACnet , other baseline drivers"]
@@ -392,8 +392,8 @@ deadline.
 `SubscribeRequest`, `Subscription`, `QueuePolicy` and `LossCounters` ship for polling
 subscriptions. S111 provides the bounded browse contract and Unsupported default:
 named `BrowseRequest` queries, correlated `BrowseResult` outcomes and flat `BrowseNode`
-lists with parent indices and truncation in `BrowseResponse` (ADR-0049). No current
-protocol driver browses; the OPC UA walk and metadata remain S112/S113. Discover is
+lists with parent indices and truncation in `BrowseResponse` (ADR-0049). OPC UA supports typed
+browse and subtree filtering (ADR-0051). Discover is
 undeclared until a concrete contract exists (ADR-0001).
 The driver owns its concurrency model: Modbus serializes through ConnectionGuard;
 OPC UA pipelines through its bounded private lane, without a spawned reader task.

@@ -5,6 +5,10 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- The opt-in OPC UA driver now supports bounded browse with typed variable
+  addresses, array shape, server access flags and per-node errors. The
+  `BrowseRequest` builder accepts a child-first subtree filter. Native OPC UA
+  subscriptions remain planned. The tagged 0.3.0 crate lacks the OPC UA driver.
 - **Added (S100, opt-in `opcua`):** staged policy-None writes, gated by explicit read-write
   access. Type selection uses the suffix, bounded session metadata, then explicit
   inference. Scalars/arrays/matrices use checked conversions, exact TIME milliseconds

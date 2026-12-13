@@ -29,8 +29,9 @@ too; an unknown write outcome is never collapsed into a rejection or replayed.
 | Connection cache: `ConnectionCache`, `LeasedConnection` (ADR-0030) | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Event pump: `EventPump`, `TagBatch`, `BatchEvent` (ADR-0031): timer batches on connections or cache leases; no subscription trigger, configuration files or value transformations | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Object PLC Mapping: `PlcEntity`, `EntityField`, `FieldValue`, `plc_entity!`, `EntityManager`, `ConnectedEntity` (ADR-0033): entities read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
-| Browse contract: named bounded queries, flat nodes, correlated query outcomes and truncation (S111, ADR-0049) | build-tested types/builders; Unsupported default simulator-tested; no driver browse support yet |
-| Device browse and discover | not supported |
+| Browse contract: named bounded queries, flat nodes, correlated query outcomes and truncation (S111, ADR-0049) | build-tested types/builders; Unsupported default simulator-tested; OPC UA typed browse since S113 |
+| OPC UA browse | interoperability-tested with open62541 |
+| Device discovery | not supported |
 | Calendar values: `PlcSignedDuration`, `PlcDate`, `PlcTimeOfDay`, `PlcDateTime` (ADR-0021) | build-tested (unit and property tests); no driver decodes them yet |
 | Lists: `PlcValue::List`, `PlcValueType::List` (ADR-0022) | simulator-tested (unit tests; the Modbus driver reads and writes them through array selections over the fake transport) |
 | Bytes and bounded ordered structures: `PlcValue::Bytes`, `PlcValue::Struct`, `PlcStruct` (ADR-0036) | build-tested; OPC UA ByteString/LocalizedText interoperability-tested |
@@ -309,6 +310,10 @@ contradict an address hint. Empty and Unicode display names remain data.
 `Unsupported(Operation::Browse)` with zero-latency Validation diagnostics and no I/O,
 even if the request is cancelled/expired. Overrides must enforce the actual connection
 limits, default request deadline, cancellation and bounded continuation cleanup.
-`LeasedConnection` forwards through its existing lease gate. The simulator, Modbus and
-OPC UA still report browse unsupported. The OPC UA walk and metadata are S112/S113;
-no new driver capability or protocol traffic is claimed by these types.
+`LeasedConnection` forwards through its existing lease gate. The simulator and Modbus keep
+the unsupported default. OPC UA overrides it with a bounded hierarchical walk.
+
+An optional `filter` on the request builder runs once per validated node, children
+before parents. Rejecting an item drops its subtree. The original traversal budget
+and truncation flags stand, and parent indices refer to the retained list. Keep
+predicates fast and nonblocking because they run on the caller's task.

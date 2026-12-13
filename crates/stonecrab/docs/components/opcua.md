@@ -34,7 +34,8 @@ socket and starts no discovery.
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
-| Browse, subscriptions | planned |
+| Typed browse and readback | interoperability-tested with open62541 |
+| Native subscriptions | planned |
 | Bounded PEM client key loading (RSA PKCS#8), certificate chain/thumbprint and SAN application URI | build-tested |
 | Asymmetric OPN signing/encryption and remote-key binding (crate-private) | interoperability-tested with open62541 for all three modern policies |
 | Server trust preparation: explicit opt-out, PEM/DER store, constant-time pin and fail-closed verifier (crate-private) | build-tested |
@@ -122,10 +123,34 @@ assert_eq!(start.namespace(), 2);
 # Ok::<(), stonecrab::PlcError>(())
 ```
 A browse query is the address of the node to start from; an empty or blank query, or `**`,
-means the Objects folder, `ns=0;i=85`. S112 implements and tests the private iterative
-Browse/BrowseNext walk, continuation cleanup, limits and per-node status. Public
-`Connection::browse` remains Unsupported until S113 adds typed variable metadata;
-`Capabilities.browse` remains false.
+means the Objects folder, `ns=0;i=85`. The driver advertises
+`Capabilities.browse`. It walks forward hierarchical references on one session.
+Each query returns a flat list with parent indices, per-node errors and a
+truncation flag. A refused start node fails just its query.
+
+```rust
+use stonecrab::{BrowseRequest, BrowseResponse, Connection, Result, TagId};
+
+async fn browse(connection: &dyn Connection) -> Result<BrowseResponse> {
+    let request = BrowseRequest::builder(connection.limits())
+        .query(TagId::new("machines")?, "ns=2;s=plant")
+        .filter(|node| node.name() != "Diagnostics")
+        .build()?;
+    connection.browse(request).await
+}
+```
+
+Use `Tag::new(id, Arc::clone(node.address()))` to read a variable. Uncached
+variables at each level share batched attribute reads. Options include
+`node-class`, `browse-name` and, when known, `data-type`. A missing or empty
+display name falls back to the browse name. A built-in with no matching suffix
+keeps its numeric type identifier. Custom types currently produce a per-node
+error. Access flags reflect the server's `AccessLevel`. Writes still need an
+explicit read-write connection. For whole-array writes use the unsuffixed
+address because a typed whole-node hint describes the element type.
+
+Filtering runs after the full bounded walk. A rejected node removes its
+descendants too, so retain folders when filtering for readable variables.
 
 ## Connection string
 The string the driver will take, parsed since slice S84 but not yet reachable: the parser is
@@ -160,7 +185,7 @@ opcua:tcp://[2001:db8::10]:4840/ua/server
 - `browse-max-references-per-node`, `browse-max-total-nodes` and `browse-max-depth`
   accept decimal `UInt32` values with defaults 65536, 1000000 and 64. Zero removes that
   protocol ceiling only; the finite core response budget, deadline and cancellation
-  remain effective. These configure the private S112 walk; public typed browse is S113.
+  remain effective. These limits also apply when filtering.
 - Every other key is `InvalidConfig`, and so is a key written twice. That includes the keys
   the framework fills (`protocol-code`, `transport-code`, `transport-config`), the
   credentials a connection string must not carry (`username`, `password`; they arrive in
@@ -317,7 +342,7 @@ Register `Arc::new(OpcuaDriver::new())` with `DriverRegistry`, then connect to
 `opcua://host:4840/path?security-policy=NONE` for an explicit unprotected session. The port
 is required. `Basic256Sha256` is the secure default and requires the provisioned client key
 and server certificate described below. Read and staged write are available; writes need
-read-write access. Ping, browse and subscriptions remain unsupported.
+read-write access. Typed browse is available. Ping and native subscriptions remain unsupported.
 
 TCP, HEL/ACK, OPN Issue, `CreateSession` and anonymous `ActivateSession` share one
 `handshake-timeout-ms` deadline (60000 by default, exposed as `Timeouts.connect`). The
