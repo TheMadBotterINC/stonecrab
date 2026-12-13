@@ -6,8 +6,9 @@ address grammar, public `OpcuaDriver`, binary codecs, generated services, TCP fr
 None and the three modern RSA policies for channel/session setup and a bounded request lane. End-to-end scalar Read is available since S92; S95 adds extended values, arrays and matrices.
 All 23 pinned upstream codec vectors introduced in S93 now round-trip. There are
 22 byte-exact matches and one canonical numeric `NodeId` in a Read. The codec handles
-data changes, status changes, `EventFilter` and `EventNotificationList`.
-The XML adapter and fixtures are repository-only.
+data changes, status changes, `EventFilter`, `EventNotificationList` and custom
+structure definitions. The upstream XML fixture adapter is repository-only.
+The driver uses `roxmltree` for legacy binary type dictionaries.
 S94 adds bounded MSG splitting/reassembly under the existing request lane. A large request
 is preflighted before any bytes are sent, C/F chunks keep their request id and advance
 sequence numbers, and a peer ABORT fails only its request with the exact status. Partial
@@ -26,11 +27,12 @@ socket and starts no discovery.
 | Built-in types of the binary encoding: String, `ByteString`, Guid, `DateTime`, `StatusCode`, `NodeId`, `ExpandedNodeId`, `QualifiedName`, `LocalizedText` (crate-private) | build-tested |
 | Recursive and open types of the binary encoding: Variant (25 types, arrays, dimensions), `DataValue`, `DiagnosticInfo`, the `ExtensionObject` envelope with Raw, Xml and Null bodies, bounded in depth and in array counts (crate-private) | build-tested |
 | TCP framing: the 8-byte header, HEL, ACK, ERR, OPN, CLO and MSG bodies, the asymmetric header of policy None, the symmetric and sequence headers, and a bounded chunk `Framer` (crate-private) | build-tested |
-| Generated codec with 61 service and nested body cases, including subscription filters and notifications, and 274 status names (crate-private) | build-tested |
+| Generated codec with 63 service and nested body cases, including subscription filters, notifications, `StructureDefinition` and `StructureField`, and 274 status names (crate-private) | build-tested |
 | Bounded service exchange lane: correlation, sender priority, headers, sequence/channel/token checks, ERR and `ServiceFault` (crate-private) | build-tested |
 | Policy-None HEL/ACK, OPN Issue, CLO and counter handoff (crate-private) | interoperability-tested with open62541 |
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
+| Scalar binary custom structure reads, including legacy dictionary lookup | simulator-tested against a scripted server |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
 | Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
@@ -138,8 +140,10 @@ Use `Tag::new(id, Arc::clone(node.address()))` to read a variable. Uncached
 variables at each level share batched attribute reads. Options include
 `node-class`, `browse-name` and, when known, `data-type`. A missing or empty
 display name falls back to the browse name. A built-in with no matching suffix
-keeps its numeric type identifier. Custom types currently produce a per-node
-error. Access flags reflect the server's `AccessLevel`. Writes still need an
+keeps its numeric type identifier. For a custom type, browse can return
+`Unsupported(Operation::Browse)` on that node. You can still pass its address
+to `Connection::read` to resolve a scalar binary structure.
+Access flags reflect the server's `AccessLevel`. Writes still need an
 explicit read-write connection. For whole-array writes use the unsuffixed
 address because a typed whole-node hint describes the element type.
 
@@ -272,16 +276,17 @@ and 7.1) that the secure channel of slice S90 will drive through a `FramedTransp
 ## Generated service bodies
 Since S88, the uniform service layer is generated from the three pinned PLC4X models
 under `upstream/mspec/opcua/`. The production output is private to this crate. There are
-61 enabled cases including subscription setup, event filters, Publish, status changes
-and deletion, with first-party positive and negative vectors under
+63 enabled cases including subscription setup, event filters, Publish, status changes,
+deletion, `StructureDefinition` and `StructureField`, with first-party positive and negative vectors under
 `fixtures/opcua/services`, deterministic regeneration and the
 `fuzz_opcua_service` target. Generated code has vector coverage; all handwritten OPC UA
 code keeps its 100% line coverage floor.
 
 A local namespace-zero binary `ExtensionObject` with a recognized encoding id becomes a
 Known body, bounded by its declared byte slice and the shared 64-entry recursion budget.
-Disabled, unknown and custom identifiers retain Raw bytes. Invalid fields in a recognized
-body and trailing bytes fail; they cannot silently become Raw. Known-body serialization
+Disabled, unknown and custom identifiers retain Raw bytes at the codec boundary.
+For a custom scalar, the read path can then resolve its definition.
+Invalid fields or trailing bytes in a recognized body are errors. Known-body serialization
 and length measurement use a bounded temporary encoding of at most 16 MiB. Private
 constructors must pair each Known body with its matching encoding id.
 
@@ -555,8 +560,9 @@ this supplies no evidence for secure policies, renewal or hardware.
 
 ## Read values
 
-`Connection::read` sends one service request for all tags, with `maxAge=0` and both
-source/server timestamps requested. Results remain in tag order; a result-count mismatch
+`Connection::read` requests the values for all tags in one batch with `maxAge=0`
+and both source and server timestamps. An uncached custom structure can require
+additional metadata requests. Results remain in tag order. A result-count mismatch
 is `MalformedData` for the whole call. Any standard attribute id and `IndexRange` are sent
 as configured. Scalars map by their wire type: Boolean, eight integer widths/signs,
 Float/Double bit patterns, UTF-8 String/XML, and Null. Invalid UTF-8 fails only its item;
@@ -583,9 +589,10 @@ already temporal values remain unchanged. Float/Boolean/text counts, integer wra
 calendar/duration overflow are refused as per-item `InvalidDataType`; other suffixes leave
 the actual server type unchanged. No numeric truncation is performed.
 
-S98 maps `ByteString` and `LocalizedText`. `ExpandedNodeId`, `DataValue`, Variant,
-`DiagnosticInfo` and custom `ExtensionObject` values remain named per-item Unsupported;
-this includes null/empty arrays of deferred kinds. They do not fail mapped batch items.
+S98 maps `ByteString` and `LocalizedText`. `ExpandedNodeId`, `DataValue`, nested
+`Variant` and `DiagnosticInfo` values return per-item `Unsupported` errors.
+This includes null and empty arrays of these types. Other batch items can
+still succeed.
 
 `BadNodeIdUnknown` maps to `NotFound`, `BadTypeMismatch` to `InvalidDataType`, `BadNotWritable`
 and `BadUserAccessDenied` to `AccessDenied`, and `BadAttributeIdInvalid`/`BadIndexRangeNoData`
@@ -605,10 +612,50 @@ lease until resumed/dropped; the close itself still has its request-timeout boun
 The 35-case shared contract suite passes 24 cases with 11 named skips, including
 six that require polling. Separate public tests check native delivery, cyclic
 timing, ordered events, individual refusals, explicit and deferred deletion,
-and disconnect recovery. The independent peer verifies
-18 scalar types, arrays, 2D/3D matrices and large arrays plus named deferred-kind errors
-in one batch. It also checks an unknown node and runs the finite
-`opcua_read` example against `ns=1;s=scalar/Int32`.
+and disconnect recovery. The extended read test requests 20 built-in scalars,
+a custom structure, arrays, 2D/3D matrices and large arrays with three
+unsupported items in one batch. Separate checks against the independent peer
+read an unknown node and run the finite `opcua_read` example against `ns=1;s=scalar/Int32`.
+
+## Custom structure reads
+
+Read the variable by its ordinary node address. With a matching definition,
+the result is a `PlcValue::Struct`. For example, the test type `Reading` has
+the fields `Id` (`U32(42)`), `Value` (`F64(0.25)`) and `Label` (the string `sample`).
+Use `PlcStruct::fields()` for declaration order or `get("Label")` for a named
+field. The original item's status and timestamps stay attached.
+
+For a local scalar binary `ExtensionObject`, the driver looks up the encoding
+node ID in the session cache. On a miss it reads the variable's `DataType`,
+then that type's `DataTypeDefinition`. The definition must identify the same
+binary encoding. If there is no match, the driver follows `HasDescription`
+and inverse `HasComponent` references to look for the named type in a legacy
+binary dictionary. These requests share the read deadline and cancellation
+token. Cancellation, timeout, disconnect or backpressure can end the call.
+
+Each session retains up to 64 successfully decoded layouts, evicting the
+oldest first. Encoding IDs longer than 4,096 bytes on the wire bypass the
+cache. A reconnect starts with an empty cache. The legacy XML reader accepts
+little-endian `BinarySchema` declarations and limits input to 1 MiB and
+32,768 XML nodes. It rejects DTDs and does not follow imports.
+
+Fields can be scalars or one-dimensional arrays of namespace-zero built-ins
+1 through 12, from Boolean through String. A structure can have up to 1,024
+fields with unique names of at most 256 UTF-8 bytes. A 32-bit presence mask
+addresses optional fields in order, starting at the low bit. Absent fields
+are omitted. A present null string or array maps to `PlcValue::Null`, while
+an empty string or list stays empty. Counts must fit the available bytes and
+the response's shared value budget before the decoder reserves array storage.
+
+When neither source supplies a matching definition, the result is a structure
+with two fields. `typeId` holds the encoding node's canonical string and `body`
+holds the original `PlcValue::Bytes`. A null binary body returns the same
+shape with `PlcValue::Null` and skips the lookup. Malformed bodies with a
+known layout fail that item. Nested structures, enumerations and unsupported
+field ranks return `Unsupported(Operation::Read)` naming the field.
+The decoder excludes unions, subtyped fields, arrays of structures and
+XML-encoded `ExtensionObject` bodies. This decoding applies only to reads.
+Custom structure writes and subscription values remain unsupported.
 
 ## Endpoint selection and discovery primitives (S96)
 
@@ -641,7 +688,7 @@ Uncertain items keep their decoded value; Bad remains an item error even when th
 supplies a value. Both source and server timestamps stay attached on either outcome.
 They are `SystemTime`, separate from monotonic `sampled_at`; absent/zero/unrepresentable
 times remain None. 10 ps refinements clamp at 9999 then truncate to whole ns; without
-a timestamp they are ignored. Custom structure mapping remains unsupported.
+a timestamp they are ignored.
 
 ## Credential channel and plain username sessions (S99)
 

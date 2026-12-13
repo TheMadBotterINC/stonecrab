@@ -250,11 +250,10 @@ existing server image and test namespace are unchanged.
 
 
 S95 adds `opcua::connection::tests::opcua_interop_reads_every_builtin_scalar_array_and_matrix_node`.
-A single public Read under 8192-byte buffers verifies 18 supported built-in scalars, four
-arrays, 2D/3D matrices and every element of the 4000/10000-element arrays. The same batch
-requires six named per-item refusals (ByteString, ExpandedNodeId, LocalizedText, DataValue,
-DiagnosticInfo and custom ExtensionObject) without losing mapped items. ByteString and
-LocalizedText remain S98; custom structure mapping remains later. Session close follows.
+The original public Read under 8192-byte buffers verified 18 supported built-in scalars,
+four arrays, 2D/3D matrices and every element of the 4000/10000-element arrays.
+It isolated six unsupported items. S98 added `ByteString` and `LocalizedText`
+to the expected values. S119 also expects a custom structure.
 
 S96 adds `opcua::endpoint::tests::opcua_interop_get_endpoints_lists_the_independent_servers_policies`.
 An explicit private None-channel discovery probe checks exactly seven EndpointDescriptions:
@@ -267,9 +266,9 @@ when invoked from run_all's shell conditional; it cannot mask a test failure.
 
 S98 adds `opcua::connection::tests::opcua_interop_reads_bytes_localized_text_and_both_timestamps`.
 Public Read verifies ByteString's exact 00/01/FE/FF bytes, separate LocalizedText text/locale,
-Good item status, and independently present source/server timestamps. The existing 32-tag
-extended-value test now has 28 mapped results and four named deferred-kind errors;
-ByteString/LocalizedText join its mapped results. The server namespace and policy-None
+Good item status, and independently present source/server timestamps. At S98 the 32-tag
+extended-value test had 28 mapped results and four named deferred-kind errors.
+The server namespace and policy-None
 connection flow are unchanged. No secure identity, native subscription or custom schema
 mapping is claimed by this probe.
 
@@ -352,7 +351,7 @@ sequence wrap and forced delayed old-token overlap remain independently UNVERIFI
 
 ### Typed browse and data change checks
 
-The gate selects exactly 25 tests. The S113 public browse case walks the Interop
+The gate selects exactly 26 tests. The S113 public browse case walks the Interop
 namespace, verifies typed addresses, access and array dimensions, then reads every
 variable through the discovered address. Unsupported wire types return per-item
 errors. A separate Objects walk checks truncation under a one-node budget.
@@ -382,3 +381,18 @@ status and timestamps. `opcua_interop_event_subscription_receives_the_test_event
 selects `Severity` before `Message` on `events/Source`. It checks both fields
 in that order on two events, including severity 500, locale `en-US` and increasing
 `tick N` messages. Both tests await subscription deletion before closing.
+
+### S119 custom structure reads
+
+`opcua_interop_reads_the_custom_structure` reads `ns=1;s=structure` twice on
+one anonymous None session. It expects an ordered `PlcValue::Struct` with
+`Id` 42 (`UInt32`), `Value` 0.25 (`Double`) and `Label` `sample` (`String`).
+Both reads must carry Good status and source and server timestamps. The
+32-tag read also checks this structure alongside 28 other supported values.
+Only `ExpandedNodeId`, `DataValue` and `DiagnosticInfo` should return per-item
+`Unsupported` errors.
+
+The browse test checks a separate boundary. A variable with a custom type can
+report `Unsupported(Operation::Browse)` for its metadata and still provide a
+usable address for `Connection::read`. Scripted tests check the number of
+metadata requests, the legacy dictionary fallback and missing definitions.

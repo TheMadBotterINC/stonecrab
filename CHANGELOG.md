@@ -5,6 +5,12 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Added (S119)** OPC UA reads of scalar binary custom structures. Each
+  session caches up to 64 definitions after successful decoding. The driver
+  checks `DataTypeDefinition` first and can fall back to a legacy binary
+  dictionary. Optional fields and one-dimensional arrays of built-in types
+  1–12 retain their declaration order. An unresolved value preserves its
+  `typeId` and `body`. Custom structure writes and subscriptions remain unsupported.
 - **Added (S118)** native OPC UA cyclic and event subscriptions. A cyclic
   request repeats each tag's latest sample in request order and counts skipped
   ticks. Event subscriptions select fields through `SubscribeOptions` or the
@@ -42,7 +48,7 @@ specification-stage placeholder.
   and DateTime ticks; partial ranges require lists. Device statuses stay per-item;
   possible transmission is tracked per request and never replayed. Ranged address hints
   now reflect List. Owned WriteRequests dispose deep caller trees iteratively, including
-  rejected and abandoned operations. Custom structures and secure policies remain planned.
+  rejected and abandoned operations. This write path covers built-in types.
 - **Added (S99):** `DriverRegistry::connect_with` and a per-cache credential provider,
   keeping secrets separate from URI text and cache keys. Additive X.509 identity paths
   preserve the published Credentials fields; activation remains S108. OPC UA username

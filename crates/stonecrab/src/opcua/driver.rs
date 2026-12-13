@@ -41,6 +41,12 @@ const TRANSPORTS: &str = "the only transport code of opcua is tcp";
 /// The next operation reconnects after transport loss using the configured backoff and
 /// repeats the full handshake; requests on the lost session are never replayed.
 /// Browse returns a bounded hierarchy with typed variable metadata and access flags.
+/// [Reads](crate::Connection::read) of local scalar binary `ExtensionObject` values
+/// resolve `DataTypeDefinition` or a legacy binary dictionary on the same session.
+/// A [structure](crate::PlcValue::Struct) contains the ordered fields or, when
+/// no definition matches, the encoding ID in `typeId` and the raw bytes or `Null`
+/// in `body`. Custom structure decoding applies only to reads.
+///
 /// Native subscriptions deliver [changes](crate::SubscriptionKind::ChangeOfState),
 /// [cyclic reports](crate::SubscriptionKind::Cyclic) of the latest samples or
 /// [events](crate::SubscriptionKind::Event) with ordered fields. They share one

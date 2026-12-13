@@ -22,8 +22,9 @@ write access, and run the same code against a built-in simulator with no network
 hardware. It has been checked against independent Modbus servers (pymodbus 3.8.6,
 libmodbus 3.1.11 and diagslave 3.6) and has never touched a physical device. **It is alpha
 software and is not for production use yet**. Modbus and the simulator use polling.
-The opt-in OPC UA driver in this checkout supports native change-of-state,
-cyclic and event subscriptions. Device discovery remains unsupported. Hosted
+The opt-in OPC UA driver in this checkout reads custom binary structures and
+supports native change-of-state, cyclic and event subscriptions.
+Device discovery remains unsupported. Hosted
 runs tested Modbus RTU and ASCII against diagslave 3.6 through a TCP gateway
 and a pseudo-terminal pair. Physical serial devices and electrical lines remain
 unverified. The APIs may change before 1.0.
@@ -55,7 +56,7 @@ Everything is in the one crate; the features only decide what is compiled in.
 | `transport` | `stonecrab::transport`, deadline-bounded transports; the only thing that needs Tokio, and on whenever `modbus` is | no |
 | `serial` | the serial transport in `stonecrab::transport` (`SerialFactory`, one worker thread per port); on whenever `modbus` is | no |
 | `tls` | the TLS transport in `stonecrab::transport` (`TlsFactory`: rustls with the ring provider, TLS 1.3 and 1.2, trust anchors you give) and `modbus-tcp:tls`; brings in `transport`, rustls and ring, which needs a C compiler | no |
-| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: address grammar and public anonymous None/modern-policy sessions with connect/read/write/browse/subscribe/close (`OpcuaDriver`); extended scalar, array and matrix reads available; needs `transport`, OS nonce generation | no |
+| `opcua` | `stonecrab::opcua` provides `OpcuaDriver` for secure or explicit None sessions, scalar, array, matrix and custom structure reads, opt-in writes, browse and native subscriptions. It uses `transport`, OS nonce generation and a bounded XML parser for legacy dictionaries. | no |
 | `boards` | `stonecrab::boards`, direct board adapters: the MAX31855 thermocouple converter over an `SpiBus` and the ADXL345 accelerometer over an `I2cBus`; needs `sensors`, no Tokio | no |
 | `adapters-linux` | `LinuxSpiDev`, which reads a `/dev/spidev` node on a worker thread; brings in `boards` and `transport` | no |
 | `testkit` | `stonecrab::testkit`, fakes and the driver contract suite for tests; not for applications | no |
@@ -69,6 +70,11 @@ constrained target; then pick the features you need. The crate README,
 OPC UA supports bounded hierarchical browsing, variable types, access flags and
 subtree filtering ([ADR-0051](docs/adr/0051-opcua-typed-browse.md)). Modbus and
 the simulator retain the unsupported default for browse.
+
+Use `Connection::read` for a [custom OPC UA structure](crates/stonecrab/docs/components/opcua.md#custom-structure-reads).
+A scalar binary value returns a `PlcValue::Struct` with fields in declaration
+order. If the server supplies no matching definition, the result preserves
+the encoding ID and body in the fields `typeId` and `body`.
 
 Call `Connection::subscribe` on an OPC UA connection to
 [receive changes](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions),
@@ -115,6 +121,7 @@ changes no level). Nothing is `hardware-verified`.
 | Modbus ASCII | LRC errors, bad digits, a missing CR or LF, noise before the colon, a late reply after a timeout, a lost serial link and its reopen, replies from another unit | simulator-tested; the inter-frame delay before a request and a lost serial link and its reopen are also interoperability-tested on a pseudo-terminal pair (job `interop-serial-port`, first hosted run 40849466167) | `MBS-ASCII-LRC`, `MBS-ASCII-PARSE`, `MBS-ASCII-RESYNC`, `MBS-ASCII-TIMING`, `MBS-BUS-LATE-REPLY`, `MBS-BUS-CORRELATION`; `interop_serial_the_silence_before_a_request_is_kept_on_the_line`, `interop_serial_a_lost_port_is_disconnected_and_the_next_request_reopens_it` |
 | Modbus ASCII | a serial device; broadcast and shared ports | planned; broadcast and shared ports not supported | no hardware record yet (HW2); `MBS-CFG-UNIT-ID`, `MBS-BUS-SHARED-PORT` |
 | OPC UA (M3, feature `opcua`) | a client: the secure channel and session, read, write, browse and native subscriptions | anonymous None connect/read/close interoperability-tested with open62541 (S92); extended scalar, array and matrix values supported (S95); Bytes/LocalizedText and typed read metadata supported (S98); separate registry/cache credentials and explicit plain username sessions supported (S99); staged writes with explicit read-write access and checked scalar/array/matrix encoding supported (S100); endpoint selection/overrides and private GetEndpoints probe checked (S96); pinned upstream codec corpus checked (S93), bounded request/response chunking tested (S94); all three modern policies in SIGN/SIGN_ENCRYPT and secure discovery/certificate proofs interoperability-tested (S106/S107); protected username/X.509 identities interoperability-tested on secure channels (S108); operation-driven renewal and idle channel/session recovery interoperability-tested (S109); request-driven reconnect simulator-tested (S110); typed browse, readback and native change-of-state, cyclic and event subscriptions interoperability-tested locally with open62541 v1.5.9 (S113–S118) | `docs/parity/opcua.md` (slices S76 to S123 of `docs/POST_ALPHA_PLAN.md`); the client design is [ADR-0034](docs/adr/0034-opcua-client-design.md) (accepted S97) |
+| OPC UA (M3, feature `opcua`) | read scalar custom structures with optional fields and one-dimensional array members | simulator-tested | `OPCUA-READ-STRUCT-RESOLVE`, `OPCUA-READ-STRUCT-DECODE` (S119) |
 | Simulator (`sim`) | read, write, scripted failures, bounded read retry | simulator-tested | driver contract suite; `docs/parity/sim.md` |
 | Connection cache (`ConnectionCache`, core) | one lease at a time per connection string, waiters in arrival order, the lease, wait, idle, ping and close bounds, eviction and close; subscription restore not supported | simulator-tested | the simulator and Modbus TCP over the fake transport, on the fake clock; `TOOL-CC-*` in `docs/parity/tools.md`; ADR-0030 |
 | Event pump (`EventPump`, core) | named batches read at an interval after an initial delay, on a connection or a lease from the connection cache; a tick during a running fetch skipped and counted, a pause after failed fetches, start, stop and close, one consumer with at most one queued event per batch; subscription trigger, configuration files and value transformations not supported | simulator-tested | the simulator and Modbus TCP over the fake transport, on the fake clock; `TOOL-EP-*` in `docs/parity/tools.md`; ADR-0031 |

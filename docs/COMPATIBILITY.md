@@ -18,8 +18,8 @@ Upstream baseline: Apache PLC4X v1.0.0, tag object
 incomplete (`inventory_complete = false`); the source-release signature was verified in S32
 (`signature_verified = true`: good signature, key not certified by a trust path; the archive
 contents were not inventoried against the pinned commit, see
-[`evidence/alpha.md`](evidence/alpha.md)); Modbus (TCP, UDP, TLS, RTU and ASCII) is the
-only protocol implemented, in [`parity/modbus.md`](parity/modbus.md) and
+[`evidence/alpha.md`](evidence/alpha.md)). Modbus (TCP, UDP, TLS, RTU and ASCII) is the
+only protocol shipped in 0.3.0, in [`parity/modbus.md`](parity/modbus.md) and
 [`parity/modbus-serial.md`](parity/modbus-serial.md), and slice S43 added a parity record
 for every other upstream driver, transport and tool (see
 [Upstream drivers, transports, tools and integrations](#upstream-drivers-transports-tools-and-integrations)). Stonecrab is an independent port: it is not
@@ -123,6 +123,7 @@ where this table says otherwise. Counts of rows per record are in the records th
 | Modbus RTU (`modbus-rtu`) | `modbus` feature, `ModbusRtuDriver` | simulator-tested; interoperability-tested over a TCP gateway (jobs `interop-rtu`, S59b, and `interop-rtu-pty`, S60b) and through a serial port of the driver on a pseudo-terminal pair (job `interop-serial-port`, S59c, first hosted run 40849466167, 11 of 11); polling subscriptions and the failure paths diagslave cannot send are simulator-tested (see the operations table above) | [`parity/modbus-serial.md`](parity/modbus-serial.md) | M2: shipped in S59; HW2 to come |
 | Modbus ASCII (`modbus-ascii`) | `modbus` feature, `ModbusAsciiDriver` | simulator-tested; interoperability-tested over a TCP gateway (job `interop-ascii`, S60b) and through a serial port of the driver on a pseudo-terminal pair (job `interop-serial-port`, S59c, first hosted run 40849466167, 11 of 11); polling subscriptions and the failure paths diagslave cannot send are simulator-tested (see the operations table above) | [`parity/modbus-serial.md`](parity/modbus-serial.md) | M2: shipped in S60; HW2 to come |
 | OPC UA (`opcua`, unreleased) | Secure or explicit None sessions, typed reads, opt-in writes, renewal, reconnect, bounded typed browse and native change-of-state, cyclic and event subscriptions. | interoperability-tested with open62541 v1.5.9. An anonymous None session exercised three change-of-state subscriptions, renewal and server deletion. Local checks also verified cyclic repetition with original timestamps and event delivery in the requested field order. Simulated links verified that disconnect ends the stream and the caller can subscribe again. No hardware. | [parity](parity/opcua.md) | M3 |
+| OPC UA custom structure reads (`opcua`, unreleased) | Scalar binary structures with optional fields and scalar or one-dimensional array members of built-in types 1–12. Unresolved values retain `typeId` and `body`. Arrays of structures, custom writes and subscription decoding remain unsupported. | simulator-tested with scripted `DataTypeDefinition` and legacy dictionary lookups, per-session caching and per-item errors | [parity](parity/opcua.md) | M3, S119 |
 | S7 (`s7`) | none | not supported | [`parity/s7.md`](parity/s7.md) | M4 |
 | EtherNet/IP (`eip`), Logix (`logix`) | none | not supported | [`parity/eip.md`](parity/eip.md) | M4 |
 | Beckhoff ADS/AMS (`ads`) | none | not supported | [`parity/ads.md`](parity/ads.md) | M5 |
