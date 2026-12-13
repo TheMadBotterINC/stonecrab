@@ -6,8 +6,8 @@ address grammar, public `OpcuaDriver`, binary codecs, generated services, TCP fr
 None and the three modern RSA policies for channel/session setup and a bounded request lane. End-to-end scalar Read is available since S92; S95 adds extended values, arrays and matrices.
 All 23 pinned upstream codec vectors introduced in S93 now round-trip. There are
 22 byte-exact matches and one canonical numeric `NodeId` in a Read. S115 decodes
-the data change body (encoding id 811) in Publish. EventFilter and
-EventNotificationList remain opaque. The XML adapter and fixtures are repository-only.
+the data change body (encoding id 811) in Publish. `EventFilter` and
+`EventNotificationList` remain opaque. The XML adapter and fixtures are repository-only.
 S94 adds bounded MSG splitting/reassembly under the existing request lane. A large request
 is preflighted before any bytes are sent, C/F chunks keep their request id and advance
 sequence numbers, and a peer ABORT fails only its request with the exact status. Partial
