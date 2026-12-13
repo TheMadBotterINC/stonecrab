@@ -1,6 +1,10 @@
 use super::*;
 use crate::opcua::codec::{StatusCode, Variant};
 
+fn decode(values: Vec<DataValue>) -> Result<Attributes> {
+    super::decode(values, Operation::Write)
+}
+
 fn data(value: VariantValue) -> DataValue {
     DataValue {
         value: Some(Variant {

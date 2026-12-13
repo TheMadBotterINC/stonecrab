@@ -1,11 +1,13 @@
-//! Variable metadata shared by staged writes and later browse enrichment (ADR-0038).
+//! Variable metadata shared by staged writes and browse enrichment (ADR-0038).
 //!
 //! # Compatibility: docs/parity/opcua.md#OPCUA-WRITE-TYPE-SELECT
 
 use std::num::NonZeroUsize;
 use std::sync::{MutexGuard, PoisonError};
 
-use crate::opcua::codec::{Array, DataValue, Identifier, NodeId, Scalar, UaString, VariantValue};
+use crate::opcua::codec::{
+    Array, DataValue, Identifier, NodeId, QualifiedName, Scalar, UaString, VariantValue,
+};
 use crate::opcua::generated::extension_object_definition::ExtensionObjectDefinition as Service;
 use crate::opcua::generated::read_value_id::ReadValueId;
 use crate::opcua::generated::timestamps_to_return::TimestampsToReturn;
@@ -27,19 +29,55 @@ pub(super) async fn resolve(
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<Attributes> {
-    let cached = lock(session)
-        .iter()
-        .find(|(id, _)| id == &node.node_id)
-        .map(|(_, attributes)| attributes.clone());
-    if let Some(attributes) = cached {
+    if let Some(attributes) = cached(session, &node.node_id) {
         return Ok(attributes);
     }
-    let queries = [14, 15, 16, 17].map(|attribute_id| ReadValueId {
-        node_id: node.node_id.clone(),
+    let queries = queries(&node.node_id);
+    let values = read(session, &queries, capacity, deadline, cancel).await?;
+    let attributes = decode(values, Operation::Write)?;
+    remember(session, node.node_id.clone(), &attributes, capacity);
+    Ok(attributes)
+}
+
+pub(super) fn cached(session: &Session, node: &NodeId) -> Option<Attributes> {
+    lock(session)
+        .iter()
+        .find(|(id, _)| id == node)
+        .map(|(_, attributes)| attributes.clone())
+}
+
+pub(super) fn remember(
+    session: &Session,
+    node: NodeId,
+    attributes: &Attributes,
+    capacity: NonZeroUsize,
+) {
+    let mut cache = lock(session);
+    cache.retain(|(id, _)| id != &node);
+    if cache.len() >= capacity.get() {
+        cache.remove(0);
+    }
+    cache.push((node, attributes.clone()));
+}
+
+pub(super) const WIDTH: usize = 4;
+
+pub(super) fn queries(node: &NodeId) -> [ReadValueId; WIDTH] {
+    [14, 15, 16, 17].map(|attribute_id| ReadValueId {
+        node_id: node.clone(),
         attribute_id,
         index_range: UaString::null(),
-        data_encoding: node.data_encoding.clone(),
-    });
+        data_encoding: QualifiedName::default(),
+    })
+}
+
+pub(super) async fn read(
+    session: &Session,
+    queries: &[ReadValueId],
+    capacity: NonZeroUsize,
+    deadline: Deadline,
+    cancel: &CancellationToken,
+) -> Result<Vec<DataValue>> {
     let mut values = Vec::new();
     for queries in queries.chunks(capacity.get()) {
         let reply = session
@@ -76,15 +114,7 @@ pub(super) async fn resolve(
         }
         values.extend(results);
     }
-    let attributes = decode(values)?;
-    let mut cache = lock(session);
-    cache.retain(|(id, _)| id != &node.node_id);
-    if cache.len() >= capacity.get() {
-        cache.remove(0);
-    }
-    cache.push((node.node_id.clone(), attributes.clone()));
-    drop(cache);
-    Ok(attributes)
+    Ok(values)
 }
 
 fn lock(session: &Session) -> MutexGuard<'_, Vec<(NodeId, Attributes)>> {
@@ -98,8 +128,8 @@ fn lock(session: &Session) -> MutexGuard<'_, Vec<(NodeId, Attributes)>> {
     clippy::wildcard_enum_match_arm,
     reason = "each metadata attribute accepts only its specified wire type; other Variant kinds are malformed"
 )]
-fn decode(values: Vec<DataValue>) -> Result<Attributes> {
-    let [data_type, rank, dimensions, access]: [DataValue; 4] =
+pub(super) fn decode(values: Vec<DataValue>, operation: Operation) -> Result<Attributes> {
+    let [data_type, rank, dimensions, access]: [DataValue; WIDTH] =
         values.try_into().map_err(|_value| malformed())?;
     let data_type = match value(data_type)? {
         VariantValue::Null => None,
@@ -109,7 +139,7 @@ fn decode(values: Vec<DataValue>) -> Result<Attributes> {
         })) => Some(id),
         VariantValue::Scalar(Scalar::NodeId(_)) => {
             return Err(PlcError::new(
-                ErrorKind::Unsupported(Operation::Write),
+                ErrorKind::Unsupported(operation),
                 "OPC UA custom datatype resolution is not implemented",
             ));
         }
