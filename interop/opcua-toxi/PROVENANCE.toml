@@ -1,0 +1,39 @@
+# S121 reuses the recipes and tool pins documented in
+# ../open62541/PROVENANCE.toml and ../toxiproxy/PROVENANCE.toml.
+# The capture is generated on each run and kept outside the source tree.
+
+[[file]]
+path = "interop.sh"
+origin = "Authored for S121 using the Stonecrab open62541 and Modbus Toxiproxy harnesses"
+license = "Apache-2.0"
+note = "First-party orchestration and test selection."
+
+[[file]]
+path = "toxiproxy.json"
+origin = "Authored for S121 using the Toxiproxy configuration format"
+license = "Apache-2.0"
+note = "Two proxy listeners for the same disposable server."
+
+[[file]]
+path = "capture.sh"
+origin = "Authored for S121 using the Stonecrab tshark recipe"
+license = "Apache-2.0"
+note = "First-party capture and TCP field extraction."
+
+[[file]]
+path = "check_capture.py"
+origin = "Authored for S121 from UA TCP framing and tshark field formats"
+license = "Apache-2.0"
+note = "First-party plaintext transport checks."
+
+[[file]]
+path = "test_capture.py"
+origin = "Authored for S121 with synthetic packet fields and opaque bodies"
+license = "Apache-2.0"
+note = "All test data is generated in memory."
+
+[[file]]
+path = "README.md"
+origin = "Authored for S121"
+license = "Apache-2.0"
+note = "First-party instructions and verification scope."
