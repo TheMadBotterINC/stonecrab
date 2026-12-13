@@ -26,15 +26,15 @@ socket and starts no discovery.
 | Built-in types of the binary encoding: String, `ByteString`, Guid, `DateTime`, `StatusCode`, `NodeId`, `ExpandedNodeId`, `QualifiedName`, `LocalizedText` (crate-private) | build-tested |
 | Recursive and open types of the binary encoding: Variant (25 types, arrays, dimensions), `DataValue`, `DiagnosticInfo`, the `ExtensionObject` envelope with Raw, Xml and Null bodies, bounded in depth and in array counts (crate-private) | build-tested |
 | TCP framing: the 8-byte header, HEL, ACK, ERR, OPN, CLO and MSG bodies, the asymmetric header of policy None, the symmetric and sequence headers, and a bounded chunk `Framer` (crate-private) | build-tested |
-| Generated 50-case connection/read/write/discovery/identity/browse and change-of-state service bodies and 274 status names; Known `ExtensionObject` dispatch (crate-private) | build-tested |
+| Generated 53-case connection/read/write/discovery/identity/browse and change-of-state service bodies and 274 status names; Known `ExtensionObject` dispatch (crate-private) | build-tested |
 | Bounded service exchange lane: correlation, sender priority, headers, sequence/channel/token checks, ERR and `ServiceFault` (crate-private) | build-tested |
 | Policy-None HEL/ACK, OPN Issue, CLO and counter handoff (crate-private) | interoperability-tested with open62541 |
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
 | Read (basic scalars, UTC `DateTime`, Guid/`NodeId`/`QualifiedName`/`StatusCode` text, arrays and matrices) | interoperability-tested with open62541 |
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
-| Public native subscriptions | planned |
-| Dedicated-session change-of-state exchange (test builds only) | interoperability-tested with open62541 |
+| Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
+| Cyclic and event subscriptions | not supported |
 | Bounded PEM client key loading (RSA PKCS#8), certificate chain/thumbprint and SAN application URI | build-tested |
 | Asymmetric OPN signing/encryption and remote-key binding (crate-private) | interoperability-tested with open62541 for all three modern policies |
 | Server trust preparation: explicit opt-out, PEM/DER store, constant-time pin and fail-closed verifier (crate-private) | build-tested |
@@ -187,7 +187,7 @@ opcua:tcp://[2001:db8::10]:4840/ua/server
   remain effective. These limits also apply when filtering.
 - `subscription-queue-size` accepts a decimal `UInt32` and defaults to 1. This is the
   server queue for a monitored item. It is independent of the local receiver queue.
-  The current OPC UA driver parses this setting while subscriptions remain test-only.
+  A per-tag `SubscribeOptions::with_server_queue_size` overrides this default.
 - Every other key is `InvalidConfig`, and so is a key written twice. That includes the keys
   the framework fills (`protocol-code`, `transport-code`, `transport-config`), the
   credentials a connection string must not carry (`username`, `password`; they arrive in
@@ -277,7 +277,7 @@ and 7.1) that the secure channel of slice S90 will drive through a `FramedTransp
 ## Generated service bodies
 Since S88, the uniform service layer is generated from the three pinned PLC4X models
 under `upstream/mspec/opcua/`. The production output is private to this crate. There are
-50 enabled cases including subscription setup and Publish, with first-party positive and
+53 enabled cases including subscription setup, Publish, status changes and deletion, with first-party positive and
 negative vectors under `fixtures/opcua/services`, deterministic regeneration and the
 `fuzz_opcua_service` target. Generated code has vector coverage; all handwritten OPC UA
 code keeps its 100% line coverage floor.
@@ -292,14 +292,89 @@ constructors must pair each Known body with its matching encoding id.
 `StatusCode` keeps its exact number and can name the 274 generated known values; an
 unrecognized number has no invented name.
 
-### Change-of-state exchange in tests
+## Native change-of-state subscriptions
 
-The private S115 client uses one dedicated Session. It creates Reporting items,
-keeps per-tag device refusals and adopts the revised publishing interval for tags
-without an override. Each call to `recv` drives the producer. A Publish is acknowledged
-only after its changes have entered the bounded queue. Keep-alives do not advance the
-sequence. The test closes the Session with deletion enabled. Public subscriptions
-still need shared-session routing, renewal and independent deletion.
+`Connection::subscribe` creates one server subscription per request. Use
+`SubscriptionKind::ChangeOfState` and choose a local `QueuePolicy`. The
+connection advertises `SubscriptionMode::Native`. Cyclic and event requests
+return `Unsupported(Operation::Subscribe)` before any I/O.
+
+This example waits for one change on an existing OPC UA connection and then
+requests server cleanup. A receiver can wait indefinitely on an unchanged tag.
+
+```rust
+use std::time::Duration;
+use stonecrab::{
+    Connection, QueuePolicy, Result, SubscribeOptions, SubscribeRequest, SubscriptionKind, Tag,
+};
+
+async fn observe_one(connection: &dyn Connection, tag: Tag) -> Result<()> {
+    let options = SubscribeOptions::default()
+        .with_sampling_interval(Duration::from_millis(250))
+        .with_server_queue_size(4);
+    let request = SubscribeRequest::builder(
+        connection.limits(),
+        SubscriptionKind::ChangeOfState,
+        QueuePolicy::Backpressure,
+    )
+    .tag_with_options(tag, options)
+    .build()?;
+    let mut stream = connection.subscribe(request).await?;
+    for (id, error) in stream.refused() {
+        eprintln!("Tag {} was refused with {:?}", id.as_str(), error.kind());
+    }
+    if let Some(item) = stream.recv().await? {
+        println!("{} = {:?}", item.tag().as_str(), item.outcome());
+    } else if let Some(reason) = stream.end_reason() {
+        eprintln!("Subscription ended with {reason:?}");
+    }
+    let loss = stream.unsubscribe_and_wait().await?;
+    println!("Loss counters {loss:?}");
+    Ok(())
+}
+```
+
+The driver requests the fastest explicit sampling interval in the batch,
+defaulting to 1000 ms. The server can revise the publishing interval. A tag
+without an explicit sampling interval uses that revision for a queue of one.
+Larger server queues request the fastest available sampling by default.
+The driver uses Reporting mode, discards the oldest server sample on overflow
+and sends no data change filter. `stream.interval()` is `None` for native delivery.
+
+Check `refused()` even after successful setup. Each rejected tag retains its
+protocol status. Accepted tags continue to deliver `ReadItem` values with
+quality and available source and server timestamps. When every tag is refused,
+the driver deletes the server subscription and the stream ends without events.
+
+### Scheduling and limits
+
+Keep polling `recv()` while you need updates. One outstanding Publish request
+serves all subscriptions on a session. Waiting receivers drive delivery and
+channel renewal without a background task. A reply goes to the stream named by
+the server's subscription ID. Acknowledgements cover received notification
+sequences only. Keep-alives produce no events. The subscription timeout hint
+uses ten times the shortest active revised publishing interval.
+
+Set `max_pending_requests` to at least two to leave room for foreground
+operations during Publish. `max_items_per_request` bounds both the tags in
+one request and the number of subscriptions on a session, including setup and
+pending deletion. `max_queued_events` bounds each local queue independently.
+Monitor `loss()` for server overflow indications, sequence gaps and unknown
+notifications as well as local drops and coalescing. Missing messages are
+counted without a Republish request.
+
+### Cleanup and recovery
+
+Dropping a stream or calling `unsubscribe()` stops local delivery immediately.
+The next session operation or active receive drives the queued server deletion.
+Use `unsubscribe_and_wait().await` to wait for cleanup. Closing the connection
+requests deletion of all remaining subscriptions.
+
+After queued events drain, `recv()` returns `None` and `end_reason()` reports
+any failure. A service fault without a subscription ID ends all streams sharing
+the affected Publish. `BadTooManyPublishRequests` maps to `Backpressure`.
+Transport loss ends active streams with `Disconnected`. A new operation can
+reconnect, but subscriptions do not transfer. Submit a fresh request to resume.
 
 ## Service exchange lane
 Since S89, an established policy-None channel can exchange services through a private,
@@ -352,7 +427,8 @@ Register `Arc::new(OpcuaDriver::new())` with `DriverRegistry`, then connect to
 `opcua://host:4840/path?security-policy=NONE` for an explicit unprotected session. The port
 is required. `Basic256Sha256` is the secure default and requires the provisioned client key
 and server certificate described below. Read and staged write are available; writes need
-read-write access. Typed browse is available. Ping and native subscriptions remain unsupported.
+read-write access. Typed browse and native change-of-state subscriptions are available.
+Ping remains unsupported.
 
 TCP, HEL/ACK, OPN Issue, `CreateSession` and anonymous `ActivateSession` share one
 `handshake-timeout-ms` deadline (60000 by default, exposed as `Timeouts.connect`). The
@@ -424,8 +500,9 @@ interrupted sends fail the lane. Close cancels pending reads with Disconnected, 
 late read failure cannot replace Closing/Closed. An unpolled read may hold its transport
 lease until resumed/dropped; the close itself still has its request-timeout bound.
 
-The 33-case shared contract suite passes 23 cases with 10 named skips for unsupported
-write, supported-ping and polling-subscription behavior. The independent peer verifies
+The 35-case shared contract suite passes 24 cases with 11 named skips, including
+six that require polling. Separate public tests check native delivery, individual
+refusals, explicit and deferred deletion, and disconnect recovery. The independent peer verifies
 18 scalar types, arrays, 2D/3D matrices and large arrays plus named deferred-kind errors
 in one batch. It also checks an unknown node and runs the finite
 `opcua_read` example against `ns=1;s=scalar/Int32`.
@@ -461,7 +538,7 @@ Uncertain items keep their decoded value; Bad remains an item error even when th
 supplies a value. Both source and server timestamps stay attached on either outcome.
 They are `SystemTime`, separate from monotonic `sampled_at`; absent/zero/unrepresentable
 times remain None. 10 ps refinements clamp at 9999 then truncate to whole ns; without
-a timestamp they are ignored. No native subscription or custom structure mapping is added.
+a timestamp they are ignored. Custom structure mapping remains unsupported.
 
 ## Credential channel and plain username sessions (S99)
 
@@ -738,5 +815,5 @@ precise backoff/attempt limits and reset, caller interruptions, pending/queued r
 ambiguous writes, close and state-notification races. Secure tests cover every modern
 policy in both modes and fresh session/cache/key preparation. This is simulator-tested
 reconnect evidence; the existing 20 native OPC UA tests remain regression coverage.
-Real network fault recovery is S121. No session re-activation, subscription transfer or
-automatic re-creation is added; typed subscription termination remains S117. See ADR-0048.
+Real network fault recovery is S121. The client opens a fresh session without
+reactivation, subscription transfer or automatic re-creation. See ADR-0048.

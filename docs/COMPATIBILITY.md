@@ -2,8 +2,8 @@
 
 Status: pre-1.0, reconciled with the code of `stonecrab` 0.3.0: the alpha slices of
 [`ALPHA_PLAN.md`](ALPHA_PLAN.md) and the post-alpha slices of
-[`POST_ALPHA_PLAN.md`](POST_ALPHA_PLAN.md) through S74. Everything below is true of that
-code; nothing is promised that is not shipped, and deferred items say what owns them.
+[`POST_ALPHA_PLAN.md`](POST_ALPHA_PLAN.md) through S74. Rows marked `unreleased`
+describe this checkout. The published 0.3.0 crate lacks the OPC UA driver.
 
 Stonecrab is one crate (ADR-0018): this matrix describes `stonecrab` 0.3.0, published on
 2026-10-29. The Feature column of the table
@@ -122,7 +122,7 @@ where this table says otherwise. Counts of rows per record are in the records th
 | Modbus TCP (`modbus-tcp`) | `modbus` feature | see the operations table above | [`parity/modbus.md`](parity/modbus.md) | M1 (read path and ping shipped); writes, polling subscriptions (S55), extended registers, UDP (S61) and TLS (S71) per the table above |
 | Modbus RTU (`modbus-rtu`) | `modbus` feature, `ModbusRtuDriver` | simulator-tested; interoperability-tested over a TCP gateway (jobs `interop-rtu`, S59b, and `interop-rtu-pty`, S60b) and through a serial port of the driver on a pseudo-terminal pair (job `interop-serial-port`, S59c, first hosted run 40849466167, 11 of 11); polling subscriptions and the failure paths diagslave cannot send are simulator-tested (see the operations table above) | [`parity/modbus-serial.md`](parity/modbus-serial.md) | M2: shipped in S59; HW2 to come |
 | Modbus ASCII (`modbus-ascii`) | `modbus` feature, `ModbusAsciiDriver` | simulator-tested; interoperability-tested over a TCP gateway (job `interop-ascii`, S60b) and through a serial port of the driver on a pseudo-terminal pair (job `interop-serial-port`, S59c, first hosted run 40849466167, 11 of 11); polling subscriptions and the failure paths diagslave cannot send are simulator-tested (see the operations table above) | [`parity/modbus-serial.md`](parity/modbus-serial.md) | M2: shipped in S60; HW2 to come |
-| OPC UA (`opcua`, unreleased) | Secure or explicit None sessions, typed reads, opt-in writes, renewal, reconnect and bounded typed browse. Native subscriptions pending. | interoperability-tested with open62541 v1.5.9 including browse and readback. Request-driven reconnect tested on simulated links. No hardware. | [parity](parity/opcua.md) | M3 |
+| OPC UA (`opcua`, unreleased) | Secure or explicit None sessions, typed reads, opt-in writes, renewal, reconnect, bounded typed browse and native change-of-state subscriptions. Cyclic and event subscriptions remain unsupported. | interoperability-tested with open62541 v1.5.9. An anonymous None session exercised three subscriptions, renewal and server deletion. Simulated links verified that disconnect ends the stream and the caller can subscribe again. No hardware. | [parity](parity/opcua.md) | M3 |
 | S7 (`s7`) | none | not supported | [`parity/s7.md`](parity/s7.md) | M4 |
 | EtherNet/IP (`eip`), Logix (`logix`) | none | not supported | [`parity/eip.md`](parity/eip.md) | M4 |
 | Beckhoff ADS/AMS (`ads`) | none | not supported | [`parity/ads.md`](parity/ads.md) | M5 |

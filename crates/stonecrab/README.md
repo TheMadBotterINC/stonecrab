@@ -11,6 +11,9 @@ has met only software peers and pseudo-terminals, and nothing is hardware-verifi
 cargo add stonecrab        # the simulator, the Modbus drivers and the sensor profiles
 ```
 
+The opt-in `opcua` feature requires this checkout. It is absent from the
+published 0.3.0 release and from the `default` and `full` feature sets.
+
 Importing this crate performs no I/O. See the
 [compatibility matrix](https://github.com/TheMadBotterINC/stonecrab/blob/master/docs/COMPATIBILITY.md)
 for what is supported and at which level, and the
@@ -28,7 +31,7 @@ for the contracts. Upstream compatibility is claimed only where a parity row say
 | `transport` | `stonecrab::transport`, deadline-bounded transports and the Tokio TCP and UDP transports | `tokio` | no (on through `modbus`, `serial`, `tls`, `opcua`, `adapters-linux` and `testkit`) |
 | `serial` | the serial transport in `stonecrab::transport` (`SerialFactory`, `SerialTransport`) | `transport`, `serial2` | no (on through `modbus`) |
 | `tls` | the TLS transport in `stonecrab::transport` (`TlsFactory`, `TlsSettings`) and, with `modbus`, `modbus-tcp:tls` | `transport`, `rustls` and `tokio-rustls` on the `ring` provider (C code: needs a C compiler) | no |
-| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: anonymous None connect/read/close, chunking, extended values, endpoint selection, Bytes/LocalizedText and typed read metadata through S98, explicitly opted-in plain username sessions and separate credential channel in S99, staged checked writes with explicit read-write access in S100; all three modern policies in `SIGN`/`SIGN_ENCRYPT` connect/read/write/close with secure discovery and certificate proofs through S107; protected username/X.509 identities in S108; operation-driven renewal and known idle-expiry recovery in S109; request-driven reconnect in S110; typed browse in S113. Native subscriptions remain planned | `transport` | no |
+| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: anonymous None connect/read/close, chunking, extended values, endpoint selection, Bytes/LocalizedText and typed read metadata through S98, explicitly opted-in plain username sessions and separate credential channel in S99, staged checked writes with explicit read-write access in S100; all three modern policies in `SIGN`/`SIGN_ENCRYPT` connect/read/write/close with secure discovery and certificate proofs through S107; protected username/X.509 identities in S108; operation-driven renewal and known idle-expiry recovery in S109; request-driven reconnect in S110; typed browse and native change-of-state subscriptions in S113–S117 | `transport` | no |
 | `boards` | `stonecrab::boards`, direct board adapters: the MAX31855 thermocouple converter over an `SpiBus` and the ADXL345 accelerometer over an `I2cBus` | `sensors` | no |
 | `adapters-linux` | `LinuxSpiDev`, a `/dev/spidev` node read on a worker thread | `boards`, `transport` | no |
 | `testkit` | `stonecrab::testkit`, fakes, scripted peers, golden-vector loader and the driver contract suite | `transport`, `serde`, `serde_json`, `toml`, Tokio `macros` | no |
@@ -67,6 +70,7 @@ operations.
 | Object PLC Mapping (`PlcEntity`, `plc_entity!`, `EntityManager`, always built): a struct mapped to tags by a declarative macro or by hand, read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested |
 | Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; OPC UA typed browse since S113 |
 | OPC UA browse | interoperability-tested with open62541 |
+| OPC UA native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. Cyclic and event subscriptions remain unsupported. |
 | Device discovery | not supported |
 | `sensors`: synthetic profiles against the simulator | simulator-tested |
 | `sensors`: synthetic profiles against a Modbus TCP server | interoperability-tested |
@@ -74,8 +78,15 @@ operations.
 | `boards`: ADXL345 over I2C (identity, configuration, decode, FIFO sample blocks with overflow and loss), over a scripted bus; no Linux I2C backend yet | simulator-tested |
 | Hardware verification | planned |
 
-`interoperability-tested` means an interop CI job ran the code against an independent
-server: pymodbus 3.8.6 (job `interop`) and, over UDP, diagslave 3.6 (job `interop-udp`,
+For OPC UA, call `Connection::subscribe` with `SubscriptionKind::ChangeOfState`.
+Check `refused()` for individual setup failures. Calling `recv()` drives the
+shared Publish request and channel renewal. Use `unsubscribe_and_wait().await`
+to wait for server cleanup. After a disconnect, subscribe again explicitly.
+See the native subscription example in the `stonecrab::opcua` module docs.
+
+`interoperability-tested` means the code ran against an independent server.
+OPC UA was checked locally against open62541 v1.5.9. Modbus CI used
+pymodbus 3.8.6 (job `interop`) and, over UDP, diagslave 3.6 (job `interop-udp`,
 first hosted run 40830080420, 6 of 6 on 2026-10-29) and, for Modbus RTU over a TCP gateway,
 diagslave 3.6 again (job `interop-rtu`, first hosted run 40838776577, 9 of 9 on
 2026-10-29), and for Modbus RTU and Modbus ASCII through a pseudo-terminal that

@@ -41,7 +41,12 @@ const TRANSPORTS: &str = "the only transport code of opcua is tcp";
 /// The next operation reconnects after transport loss using the configured backoff and
 /// repeats the full handshake; requests on the lost session are never replayed.
 /// Browse returns a bounded hierarchy with typed variable metadata and access flags.
-/// Native subscriptions remain planned.
+/// Native [change-of-state subscriptions](crate::SubscriptionKind::ChangeOfState)
+/// share one Publish request per session. [Receiving](crate::Subscription::recv)
+/// drives delivery and token renewal. Inspect [refusals](crate::Subscription::refused)
+/// for rejected tags and [await cleanup](crate::Subscription::unsubscribe_and_wait)
+/// to confirm deletion. A disconnect ends the stream. Subscribe again to resume.
+/// Cyclic and event subscriptions return [`Unsupported`](crate::ErrorKind::Unsupported).
 ///
 /// The whole attempt uses `handshake-timeout-ms` (60000 by default), and close uses
 /// `request-timeout-ms` (30000). `session-timeout-ms` requests 120000 by default; the

@@ -26,7 +26,7 @@ too; an unknown write outcome is never collapsed into a rejection or replayed.
 | The same boundary on a real wire, through `stonecrab::modbus` (reads) | interoperability-tested |
 | Subscription types and their bounded event queue: `SubscribeRequest`, `Subscription`, `QueuePolicy`, `LossCounters` | simulator-tested (unit and property tests; the simulator and `modbus` poll through them since S55) |
 | Polling subscriptions: the shared producer behind `Connection::subscribe` of the simulator and `modbus` | simulator-tested |
-| Native subscription contract (S114, ADR-0052) | tested with an in-memory producer only. The public OPC UA driver does not support native subscriptions. |
+| Native subscription contract (S114, ADR-0052) | simulator-tested with an in-memory producer. OPC UA change-of-state subscriptions are interoperability-tested with open62541. |
 | Connection cache: `ConnectionCache`, `LeasedConnection` (ADR-0030) | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Event pump: `EventPump`, `TagBatch`, `BatchEvent` (ADR-0031): timer batches on connections or cache leases; no subscription trigger, configuration files or value transformations | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Object PLC Mapping: `PlcEntity`, `EntityField`, `FieldValue`, `plc_entity!`, `EntityManager`, `ConnectedEntity` (ADR-0033): entities read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
@@ -84,7 +84,7 @@ assert_eq!(deadline.remaining(now), Some(Duration::from_secs(1)));
 # Ok::<(), stonecrab::PlcError>(())
 ```
 
-## Native subscription contract (S114)
+## Native subscription contract
 
 `SubscribeRequestBuilder::tag_with_options` associates `SubscribeOptions` with a
 tag ID without changing the order of `items()`. Use `options(id)` to inspect a
@@ -111,9 +111,16 @@ independent of local queue loss and skipped polling ticks.
 
 When a producer calls `end(ErrorKind::Disconnected)`, a waiting receiver wakes
 and `recv()` drains queued events before returning `None`. The consumer can inspect
-`end_reason()` to distinguish a failure from ordinary sender drop. The test-only
-producer exercises cancellation of a pending receive and subsequent delivery.
-The public OPC UA driver still returns `Unsupported` for `subscribe`.
+`end_reason()` to distinguish a failure from ordinary sender drop. OPC UA supports
+`SubscriptionKind::ChangeOfState` and reports `SubscriptionMode::Native`. The
+consumer drives delivery by polling `recv()`. After a disconnect, create a
+new subscription explicitly.
+
+Dropping a subscription or calling `unsubscribe()` stops local delivery and
+discards queued events. A native driver can defer server cleanup. Call
+`unsubscribe_and_wait().await` to wait for cleanup and receive the final loss
+counters. Cleanup failure leaves local delivery stopped. Polling subscriptions
+have no server cleanup to await.
 
 ## Connection cache
 `ConnectionCache` is the first PLC4X tool in Stonecrab (ADR-0030; upstream's
