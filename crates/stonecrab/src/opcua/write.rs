@@ -47,9 +47,8 @@ pub(super) async fn resolve<'a>(
         return Ok(Target::BuiltIn(Attributes::default()));
     }
     if let PlcValue::Struct(value) = item.value() {
-        let layout = resolver
-            .write_layout(&node.node_id, address, capacity)
-            .await?;
+        // Only structure writes need space for dictionary and browse state.
+        let layout = Box::pin(resolver.write_layout(&node.node_id, address, capacity)).await?;
         return Ok(Target::Structure(value, layout));
     }
     attributes::resolve(
