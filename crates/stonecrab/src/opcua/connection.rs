@@ -750,7 +750,10 @@ impl Connection for OpcuaConnection {
         Box::pin(async move { self.current().assist(self.read_inner(request)).await })
     }
     fn write(&self, request: WriteRequest) -> OpFuture<'_, WriteResponse> {
-        Box::pin(async move { self.current().assist(self.write_inner(request)).await })
+        // Keep the batch state out of the pump's poll frames. Moving the
+        // entire future through assist can exhaust a small Windows stack.
+        let operation = Box::pin(self.write_inner(request));
+        Box::pin(async move { self.current().assist(operation).await })
     }
     fn close(&self) -> OpFuture<'_, ()> {
         Box::pin(self.close_inner())
