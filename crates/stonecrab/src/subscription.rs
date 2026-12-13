@@ -147,7 +147,7 @@ pub(crate) struct Gate {
     abandon: AtomicBool,
 }
 
-#[cfg(any(feature = "sim", feature = "modbus"))]
+#[cfg(any(test, feature = "sim", feature = "modbus"))]
 impl Gate {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -393,7 +393,7 @@ impl Subscription {
     }
 
     /// Make this subscription drive `poller`, its producer, from [`recv`](Self::recv).
-    #[cfg(any(feature = "sim", feature = "modbus"))]
+    #[cfg(any(test, feature = "sim", feature = "modbus"))]
     pub(crate) fn driven_by(self, running: Poller, gate: Arc<Gate>) -> Self {
         *self.lock_poller() = Some(Driven { running, gate });
         self
@@ -898,7 +898,7 @@ mod tests {
     }
 
     #[test]
-    fn native_end_after_disconnect() {
+    fn native_end_reason_after_disconnect() {
         let limits = ResourceLimits::builder().build().unwrap();
         let (sender, mut sub) = SubscriptionSender::native(QueuePolicy::Backpressure, limits);
         assert_eq!(sub.end_reason(), None);
@@ -917,6 +917,52 @@ mod tests {
         assert!(matches!(poll(&mut wait, &waker), Poll::Ready(Ok(None))));
         drop(wait);
         assert_eq!(sub.end_reason(), Some(ErrorKind::Timeout));
+    }
+
+    #[test]
+    fn native_producer_runs_only_on_receive_and_abandons_cancelled_work() {
+        let limits = ResourceLimits::builder().build().unwrap();
+        let (sender, sub) = SubscriptionSender::native(QueuePolicy::Backpressure, limits);
+        let gate = Gate::new();
+        let producer = Arc::clone(&gate);
+        let mut sub = sub.driven_by(
+            Box::pin(async move {
+                producer.begin();
+                std::future::poll_fn(|_| {
+                    if producer.abandoned() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+                producer.end();
+                // Yield on cancellation. Only the next receiver can start a new operation.
+                let mut resume = false;
+                std::future::poll_fn(|_| {
+                    if std::mem::replace(&mut resume, true) {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+                sender.send(event("fresh", 2)).await.unwrap();
+                sender.end(ErrorKind::Disconnected);
+            }),
+            Arc::clone(&gate),
+        );
+        assert!(!gate.reading.load(Ordering::Relaxed));
+        let mut receive = sub.recv();
+        assert!(poll(&mut receive, Waker::noop()).is_pending());
+        assert!(gate.reading.load(Ordering::Relaxed));
+        drop(receive);
+        assert!(!gate.reading.load(Ordering::Relaxed));
+        assert!(queued(&sub).is_empty());
+        assert_eq!(sub.end_reason(), None);
+        assert_eq!(received(&mut sub), Poll::Ready(Some(entry("fresh", 2))));
+        assert_eq!(received(&mut sub), Poll::Ready(None));
+        assert_eq!(sub.end_reason(), Some(ErrorKind::Disconnected));
     }
 
     #[test]
