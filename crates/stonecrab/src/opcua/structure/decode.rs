@@ -18,11 +18,8 @@ pub(super) fn decode(
     body: &[u8],
     budget: &mut usize,
 ) -> Result<PlcValue> {
-    if fields.len() > PlcStruct::MAX_FIELDS {
-        return Err(limit("too many fields"));
-    }
+    let optional_count = layout(fields, optional)?;
     let mut reader = BoundedReader::new(body);
-    let optional_count = fields.iter().filter(|field| field.is_optional).count();
     let mut mask = optional_mask(&mut reader, optional, optional_count)?;
     let present = fields
         .len()
@@ -37,7 +34,7 @@ pub(super) fn decode(
     let mut entries = Vec::new();
     for field in fields {
         let name = field_name(field)?;
-        let kind = builtin(field, name)?;
+        let kind = builtin(field, name, Operation::Read)?;
         // A variable-width field may have consumed more than its minimum.
         // Check again before growing either collection.
         check_count(
@@ -45,9 +42,7 @@ pub(super) fn decode(
             present.saturating_sub(entries.len()),
             reader.remaining(),
         )?;
-        if !names.insert(name) {
-            return Err(malformed("duplicate field name"));
-        }
+        unique(&mut names, name)?;
         if field.is_optional {
             let absent = mask & 1 == 0;
             mask >>= 1;
@@ -69,15 +64,24 @@ pub(super) fn decode(
     })
 }
 
-fn optional_mask(reader: &mut BoundedReader<'_>, optional: bool, count: usize) -> Result<u32> {
-    if !optional {
-        if count != 0 {
-            return Err(malformed("optional field without a mask"));
-        }
-        return Ok(0);
+/// Check the declaration limits before building either a read or a write body.
+pub(super) fn layout(fields: &[StructureField], optional: bool) -> Result<usize> {
+    if fields.len() > PlcStruct::MAX_FIELDS {
+        return Err(limit("too many fields"));
+    }
+    let count = fields.iter().filter(|field| field.is_optional).count();
+    if !optional && count != 0 {
+        return Err(malformed("optional field without a mask"));
     }
     if count > 32 {
         return Err(limit("too many optional fields for a UInt32 mask"));
+    }
+    Ok(count)
+}
+
+fn optional_mask(reader: &mut BoundedReader<'_>, optional: bool, count: usize) -> Result<u32> {
+    if !optional {
+        return Ok(0);
     }
     let mask = reader.read_u32(LITTLE)?;
     if mask
@@ -90,7 +94,14 @@ fn optional_mask(reader: &mut BoundedReader<'_>, optional: bool, count: usize) -
     Ok(mask)
 }
 
-fn field_name(field: &StructureField) -> Result<&str> {
+pub(super) fn unique<'a>(names: &mut HashSet<&'a str>, name: &'a str) -> Result<()> {
+    if !names.insert(name) {
+        return Err(malformed("duplicate field name"));
+    }
+    Ok(())
+}
+
+pub(super) fn field_name(field: &StructureField) -> Result<&str> {
     let Some(Ok(name)) = field.name.text() else {
         return Err(malformed("null or non-UTF-8 field name"));
     };
@@ -103,10 +114,10 @@ fn field_name(field: &StructureField) -> Result<&str> {
     Ok(name)
 }
 
-fn builtin(field: &StructureField, name: &str) -> Result<u32> {
+pub(super) fn builtin(field: &StructureField, name: &str, operation: Operation) -> Result<u32> {
     let unsupported = || {
         PlcError::new(
-            ErrorKind::Unsupported(Operation::Read),
+            ErrorKind::Unsupported(operation),
             format!("unsupported OPC UA structure field type or rank for {name}"),
         )
     };
