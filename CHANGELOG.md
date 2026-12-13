@@ -5,10 +5,29 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Added (S114)** per-tag sampling intervals, server queue sizes and ordered
+  event fields through `SubscribeOptions`. Polling drivers reject explicit native
+  parameters before I/O. The native queue reports per-tag setup refusals,
+  separate loss counters and a typed end reason after a disconnect. A test-only
+  producer exercises cancellation and delivery. Public OPC UA subscriptions
+  remain unsupported.
+- **Fixed** sensor quality for OPC UA values and mapped status fields.
+  An `Uncertain` reading stays at least `Uncertain` after scaling, even with a
+  clear alarm bit. The measurement preserves the main item's status and raw
+  status bytes.
+- **Added** the offline `profile_validate` example with optional typed fixture
+  replay and a read-only [virtual factory](interop/factory/README.md). The
+  `factory` example polls 19 measurements on six synthetic devices over Modbus
+  TCP, Modbus RTU over TCP and OPC UA. The loopback checks exercise typed
+  browse, sensor faults, stale values during an outage and recovery.
+- **Test evidence** from two [short soaks](docs/evidence/soak/short-2026-12-13/).
+  The simulator reconnected 16 times in four minutes. Modbus TCP recovered
+  after all three pymodbus container restarts in 100 seconds. Both passed the
+  memory check. Long-duration stability and hardware behavior remain unverified.
 - The opt-in OPC UA driver now supports bounded browse with typed variable
   addresses, array shape, server access flags and per-node errors. The
-  `BrowseRequest` builder accepts a child-first subtree filter. Native OPC UA
-  subscriptions remain planned. The tagged 0.3.0 crate lacks the OPC UA driver.
+  `BrowseRequest` builder accepts a child-first subtree filter. The tagged
+  0.3.0 crate lacks the OPC UA driver.
 - **Added (S100, opt-in `opcua`):** staged policy-None writes, gated by explicit read-write
   access. Type selection uses the suffix, bounded session metadata, then explicit
   inference. Scalars/arrays/matrices use checked conversions, exact TIME milliseconds

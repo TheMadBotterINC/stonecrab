@@ -26,6 +26,7 @@ too; an unknown write outcome is never collapsed into a rejection or replayed.
 | The same boundary on a real wire, through `stonecrab::modbus` (reads) | interoperability-tested |
 | Subscription types and their bounded event queue: `SubscribeRequest`, `Subscription`, `QueuePolicy`, `LossCounters` | simulator-tested (unit and property tests; the simulator and `modbus` poll through them since S55) |
 | Polling subscriptions: the shared producer behind `Connection::subscribe` of the simulator and `modbus` | simulator-tested |
+| Native subscription contract (S114, ADR-0052) | tested with an in-memory producer only. The public OPC UA driver does not support native subscriptions. |
 | Connection cache: `ConnectionCache`, `LeasedConnection` (ADR-0030) | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Event pump: `EventPump`, `TagBatch`, `BatchEvent` (ADR-0031): timer batches on connections or cache leases; no subscription trigger, configuration files or value transformations | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Object PLC Mapping: `PlcEntity`, `EntityField`, `FieldValue`, `plc_entity!`, `EntityManager`, `ConnectedEntity` (ADR-0033): entities read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
@@ -82,6 +83,37 @@ assert_eq!(value.as_f64(), None);
 assert_eq!(deadline.remaining(now), Some(Duration::from_secs(1)));
 # Ok::<(), stonecrab::PlcError>(())
 ```
+
+## Native subscription contract (S114)
+
+`SubscribeRequestBuilder::tag_with_options` associates `SubscribeOptions` with a
+tag ID without changing the order of `items()`. Use `options(id)` to inspect a
+tag's explicit parameters. Default options are equivalent to `tag`. The simulator
+and Modbus polling drivers reject explicit native options before I/O with
+`Unsupported(Operation::Subscribe)`.
+
+- The sampling interval may be zero to request the fastest available sampling.
+  A cyclic delivery interval must still be positive.
+- The requested server queue size is independent of the local queue limit.
+- Only `SubscriptionKind::Event` accepts an ordered selection of unique field names.
+  The total size of all field names must fit `ResourceLimits::max_buffered_bytes`.
+
+`SubscriptionSender::native` creates a bounded queue with mode `Native` and no
+polling interval. It starts no task. A producer can record per-tag setup errors
+with `with_refusal` on the receiver. The caller can inspect `refused()` even when
+other tags succeed. Each refusal needs a unique tag ID, counts toward
+`max_items_per_request` and takes no space in the event queue.
+
+`record_native_loss` adds server overflow indications, missing sequence numbers
+and unrecognized notifications to separate saturating counters in `LossCounters`.
+One overflow indication may cover several lost samples. These counters are
+independent of local queue loss and skipped polling ticks.
+
+When a producer calls `end(ErrorKind::Disconnected)`, a waiting receiver wakes
+and `recv()` drains queued events before returning `None`. The consumer can inspect
+`end_reason()` to distinguish a failure from ordinary sender drop. The test-only
+producer exercises cancellation of a pending receive and subsequent delivery.
+The public OPC UA driver still returns `Unsupported` for `subscribe`.
 
 ## Connection cache
 `ConnectionCache` is the first PLC4X tool in Stonecrab (ADR-0030; upstream's
