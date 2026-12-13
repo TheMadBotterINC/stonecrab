@@ -500,6 +500,9 @@ mod tests {
     #[cfg(feature = "sim")]
     #[tokio::test(start_paused = true)]
     async fn finite_polling_reports_and_recovers_from_a_bad_item() {
+        // Preserve the same per-measurement and final trace fields on test failures.
+        let subscriber = tracing_subscriber::fmt().with_test_writer().finish();
+        let _logging = tracing::subscriber::set_default(subscriber);
         let (clock, device, bench) = fixture();
         let end = Instant::now()
             .checked_add(Duration::from_millis(350))
