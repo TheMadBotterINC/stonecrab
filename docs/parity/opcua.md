@@ -63,7 +63,7 @@ Status vocabulary, as used in the Status column:
   a test name under `crates/stonecrab`, and each test id in its Test ids column is a name a
   Rust source or fuzz target carries. No other row here is subject to those checks.
 
-Row count: 249 rows with ids (every table), 168 `implemented`, 43 `planned (M3)` and 38
+Row count: 249 rows with ids (every table), 199 `implemented`, 12 `planned (M3)` and 38
 `deferred`. The Divergences, quirk and Go tables reuse no ids. S43 wrote 228 rows (195
 planned, 33 deferred); S76 added 13 planned divergence rows and moved five planned rows to
 `deferred` under decision E16; S83 implemented 12 planned rows (`OPCUA-ADDR-*`, the quirk
@@ -130,9 +130,8 @@ UNVERIFIED).
 
 ## Operations
 Upstream supports read, write, subscribe, unsubscribe and browse natively. It does not
-support ping or a discovery operation. Test ids are planned names; a Stonecrab design that
-the milestone has not yet fixed (the subscription and browse API shapes) is named in prose
-and not invented here.
+support ping or a discovery operation. Implemented rows refer to the tests
+for the current public APIs. Remaining cases carry planned test names.
 
 | Row id | Upstream behavior (file:line) | Planned Stonecrab behavior | Status | Test ids |
 | --- | --- | --- | --- | --- |
@@ -471,9 +470,8 @@ the one ported (`OPCUA-DIV-*` where Stonecrab also differs from Java).
 | OPCUA-GO-PING | Ping is not overridden, so `DefaultConnection.Ping` checks only the local connected and invalidated flags (manifest `go_opcua.operations.ping`). | Not ported; `OPCUA-OP-PING`. | deferred (Go only) | none |
 
 ## Upstream quirks
-Observed in the pinned source. Each is either not reproduced or ported on purpose; the row
-says which. Statuses stay `planned (M3)` because nothing is built yet. Quirks the manifest
-marks UNCERTAIN stay UNCERTAIN here.
+Each row records the observed behavior and how the client handles it.
+Quirks the manifest marks UNCERTAIN stay UNCERTAIN here.
 
 | Row id | Quirk | Upstream (file:line) | Status | Planned handling and test id |
 | --- | --- | --- | --- | --- |

@@ -10,7 +10,8 @@ are those of SPEC.md 'Delivery milestones', slices those of
 `upstream/manifest.toml`; M0 is not complete. Support levels per capability are in
 [`COMPATIBILITY.md`](./COMPATIBILITY.md). S97 accepts [ADR-0034](./adr/0034-opcua-client-design.md)
 and reconciles OPC UA contracts below. S113 exposes bounded typed OPC UA browse alongside renewal and reconnect.
-Native OPC UA subscriptions remain planned.
+S116 and S117 enable native change-of-state subscriptions on one shared Session
+([ADR-0054](./adr/0054-opcua-shared-publish.md)).
 
 This document is the diagram set for the crate. It is organized from the outside in: module map first, then the public contract at the crate root (the core), then the layers beneath it, then the dynamic behavior (state machines and sequences) that the static diagrams cannot show.
 
@@ -54,7 +55,7 @@ flowchart TB
         subgraph drivers["Driver modules"]
             SIM["<b>stonecrab::sim</b><br/>feature sim<br/>simulated device + scripted failures"]
             MODBUS["<b>stonecrab::modbus</b><br/>feature modbus<br/>Modbus TCP over one PDU implementation"]
-            OPCUA["<b>stonecrab::opcua</b><br/>opt-in feature opcua<br/>secure sessions, read, write and browse<br/>native subscriptions planned"]
+            OPCUA["<b>stonecrab::opcua</b><br/>opt-in feature opcua<br/>secure sessions, read, write and browse<br/>native change-of-state subscriptions"]
             EIP["<b>eip</b> (deferred)<br/>EtherNet/IP incl. Logix"]
             S7["<b>s7</b> (deferred)<br/>Siemens S7"]
             REST["<b>...</b> (deferred)<br/>ADS , SLMP , KNX , BACnet , other baseline drivers"]
@@ -389,8 +390,9 @@ deadline.
 | `subscribe` | provided `fn subscribe(&self, request: SubscribeRequest) -> OpFuture<'_, Subscription>`, Unsupported unless overridden (S55) |
 | `browse` | provided `fn browse(&self, request: BrowseRequest) -> OpFuture<'_, BrowseResponse>`, Unsupported unless overridden (S111) |
 
-`SubscribeRequest`, `Subscription`, `QueuePolicy` and `LossCounters` ship for polling
-subscriptions. S111 provides the bounded browse contract and Unsupported default:
+Polling and native subscriptions share `SubscribeRequest`, `Subscription`,
+`QueuePolicy` and `LossCounters`. Native subscriptions add setup refusals and
+a typed end reason. S111 provides the bounded browse contract and Unsupported default for
 named `BrowseRequest` queries, correlated `BrowseResult` outcomes and flat `BrowseNode`
 lists with parent indices and truncation in `BrowseResponse` (ADR-0049). OPC UA supports typed
 browse and subtree filtering (ADR-0051). Discover is
@@ -845,10 +847,9 @@ classDiagram
   addendum).
 - Polling ships `SubscribeRequest`, `Subscription`, `QueuePolicy` and `LossCounters`;
   events are `ReadItem`, without a separate `SubscriptionEvent` enum (S55).
-  `BrowseRequest`, `BrowseResponse` and `BrowseNode` remain S111. E18's additive
-  `ReadItem::server_time` and native subscription parameters/refusals/end reasons/loss
-  counters are staged in S98/S114, without changing `Subscription::recv`'s signature;
-  server_time ships in S98, while native subscription additions remain S114.
+  S111 adds `BrowseRequest`, `BrowseResponse` and `BrowseNode`. S98 adds
+  `ReadItem::server_time`. S114 adds native subscription options, refusals,
+  end reasons and loss counters while keeping the signature of `Subscription::recv`.
 
 The diagram is not redrawn.
 
@@ -1547,14 +1548,14 @@ before I/O until their assigned slices. The public address surface includes Opcu
 OpcuaAttribute, OpcuaDataType and OpcuaAddress::MAX_TEXT_BYTES, ratified in ADR-0034
 decision 9. Support evidence remains in COMPATIBILITY and the OPC UA parity record.
 
-**Accepted target, implemented by later slices:** operations first drive due renewal
-at 75 percent of channel lifetime and session-expiry recovery (S109). The private
-`opcua::pump` (S115–S118) is the session-level protocol pump: `Subscription::recv`
-drives bounded outstanding Publish requests over the same lane as Read/Write/Browse,
-routes by subscriptionId, acknowledges only received sequence numbers, and counts loss.
-One recv drives shared protocol work at a time; each consumer has a bounded queue and
-a slow consumer cannot block a Read. This is separate from ADR-0031's public EventPump,
-which reads named batches on connections or cache leases.
+Operations drive channel renewal and session-expiry recovery (S109). For native
+change-of-state subscriptions, `Subscription::recv` drives one shared Publish
+request on the same lane as Read, Write and Browse. The Session routes replies
+by subscription ID, acknowledges only processed sequences and counts loss.
+Each consumer has a bounded queue. A slow consumer can pause further Publish
+requests while reads continue. Drop and synchronous unsubscribe queue deletion
+for the next caller. `unsubscribe_and_wait` waits for the server response.
+The public EventPump in ADR-0031 reads named batches on connections or cache leases.
 
 D15 applies: OPC UA spawns no reader or renewal task. Without a caller, nothing renews;
 an idle channel/session may lapse and the next operation recovers through a new session.
@@ -2345,7 +2346,7 @@ sequenceDiagram
     Dev-->>T: SYN/ACK
     Guard->>Guard: state = Connected
     Guard->>Sub: event StateChanged(Connected)
-    Note over Guard,Sub: Polling subscriptions resume on the next tick.<br/>OPC UA target (S117): native subscriptions end Disconnected.<br/>Caller re-subscribes after reconnect; no automatic re-creation.
+    Note over Guard,Sub: Polling subscriptions resume on the next tick.<br/>OPC UA native subscriptions end Disconnected (S117).<br/>Caller re-subscribes after reconnect; no automatic re-creation.
     opt max_attempts reached
         Guard->>Guard: state = Failed(Disconnected)
         Guard->>Sub: event Ended(Disconnected)
