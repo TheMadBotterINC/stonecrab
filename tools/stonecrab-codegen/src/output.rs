@@ -135,6 +135,12 @@ pub(crate) fn manifest(baseline: &Baseline, options: &Options, options_path: &Pa
     for (type_name, cases) in &options.cases {
         parts.push(format!("{type_name} = {}\n", list(cases.iter().cloned())));
     }
+    if !options.array_limits.is_empty() {
+        parts.push("\n[options.array_limits]\n".to_owned());
+    }
+    for (name, limit) in &options.array_limits {
+        parts.push(format!("{name} = {limit}\n"));
+    }
     if !options.external.is_empty() {
         parts.push("\n[options.external]\n".to_owned());
     }

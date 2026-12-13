@@ -1485,6 +1485,16 @@ impl Ctx<'_> {
             }
             _ => {
                 check(&mut reads, 1);
+                if let Elem::Complex { type_name, .. } = elem
+                    && let Some(limit) = self.options.array_limits.get(type_name)
+                {
+                    line(
+                        &mut reads,
+                        &format!(
+                            "if array_count > {limit} {{ return Err(ParseError::CountLimit {{ field: \"{field}\", count: array_count, max: {limit} }}); }}"
+                        ),
+                    );
+                }
                 line(&mut reads, "let mut array_items = Vec::new();");
             }
         }

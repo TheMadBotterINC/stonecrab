@@ -129,6 +129,7 @@ fn load_options(path: &Path) -> Result<ProtocolOptions, Failure> {
             "depth",
             "types",
             "cases",
+            "array_limits",
             "external",
         ]
         .contains(&key.as_str())
@@ -166,6 +167,24 @@ fn load_options(path: &Path) -> Result<ProtocolOptions, Failure> {
     } else {
         None
     };
+    let mut array_limits = BTreeMap::new();
+    if let Some(value) = table.get("array_limits") {
+        let Some(entries) = value.as_table() else {
+            return fail(format!("{origin}: `array_limits` must be a table"));
+        };
+        for (name, entry) in entries {
+            let Some(limit) = entry
+                .as_integer()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+            else {
+                return fail(format!(
+                    "{origin}: array_limits.{name} must be a positive u32"
+                ));
+            };
+            array_limits.insert(name.clone(), limit);
+        }
+    }
     let mut external = BTreeMap::new();
     if let Some(value) = table.get("external") {
         let Some(entries) = value.as_table() else {
@@ -187,6 +206,7 @@ fn load_options(path: &Path) -> Result<ProtocolOptions, Failure> {
             types: strings(table.get("types"), &format!("{origin}: types"))?,
             cases,
             depth,
+            array_limits,
             external,
         },
     })
@@ -496,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn the_external_table_is_read_and_recorded_in_the_manifest() {
+    fn external_types_and_array_limits_are_recorded_in_the_manifest() {
         let baseline = Baseline {
             project: "Demo".to_owned(),
             tag: "v1".to_owned(),
@@ -510,7 +530,7 @@ mod tests {
         std::fs::write(
             &path,
             "protocol = \"demo\"\noutput = \"out\"\nsupport_module = \"crate::support\"\n\
-             depth = \"crate::codec::Depth\"\ntypes = []\n\n[external]\n\
+             depth = \"crate::codec::Depth\"\ntypes = []\n\n[array_limits]\nEntry = 3\n\n[external]\n\
              Name = \"crate::codec::OpcString\"\n\
              Envelope = { path = \"crate::codec::Envelope\", arguments = [\"true\", \"391\"] }\n",
         )
@@ -528,6 +548,7 @@ mod tests {
         let manifest = output::manifest(&baseline, &loaded.options, &path);
         for expected in [
             "depth = \"crate::codec::Depth\"\n",
+            "\n[options.array_limits]\nEntry = 3\n",
             "\n[options.external]\n",
             "Name = \"crate::codec::OpcString\"\n",
             "Envelope = { path = \"crate::codec::Envelope\", arguments = [\"true\", \"391\"] }\n",
@@ -540,15 +561,41 @@ mod tests {
         std::fs::remove_file(&path).expect("clean up");
         let manifest = output::manifest(&baseline, &plain.options, &path);
         assert!(
-            !manifest.contains("external") && !manifest.contains("depth"),
+            !manifest.contains("external")
+                && !manifest.contains("depth")
+                && !manifest.contains("array_limits"),
             "{manifest}"
         );
     }
 
     #[test]
-    fn a_malformed_external_table_is_an_error_naming_the_entry() {
+    fn malformed_external_types_and_array_limits_name_the_entry() {
         // The top-level keys, the tables after them and the error each file draws.
         for (name, keys, tables, expected) in [
+            (
+                "limits",
+                "array_limits = []\n",
+                "",
+                "`array_limits` must be a table",
+            ),
+            (
+                "zero-limit",
+                "",
+                "[array_limits]\nEntry = 0\n",
+                "array_limits.Entry must be a positive u32",
+            ),
+            (
+                "bad-limit",
+                "",
+                "[array_limits]\nEntry = -1\n",
+                "array_limits.Entry must be a positive u32",
+            ),
+            (
+                "text-limit",
+                "",
+                "[array_limits]\nEntry = \"3\"\n",
+                "array_limits.Entry must be a positive u32",
+            ),
             (
                 "array",
                 "external = [\"x\"]\n",

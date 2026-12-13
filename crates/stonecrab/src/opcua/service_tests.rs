@@ -778,6 +778,46 @@ fn opcua_structure_metadata_counts_are_bounded_by_the_binary_body() {
 }
 
 #[test]
+fn opcua_structure_metadata_limits_fields_before_decoding_the_first_one() {
+    let max = crate::PlcStruct::MAX_FIELDS;
+    let definition = |count: usize| {
+        let mut body = vec![0, 0, 0, 22];
+        body.extend(0_u32.to_le_bytes());
+        body.extend(i32::try_from(count).unwrap().to_le_bytes());
+        for i in 0..count {
+            let name = format!("Field{i}");
+            body.extend(i32::try_from(name.len()).unwrap().to_le_bytes());
+            body.extend(name.as_bytes());
+            body.extend([0, 0, 6]); // No description, Int32.
+            body.extend(NULL); // Scalar rank.
+            body.extend(NULL); // No dimensions.
+            body.extend([0; 5]); // No string limit, mandatory.
+        }
+        body
+    };
+    let at_limit = definition(max);
+    let over_limit = definition(max + 1);
+    let expected = ParseError::CountLimit {
+        field: "fields",
+        count: max + 1,
+        max,
+    };
+    // Even a complete body must fail immediately after the field count.
+    let mut reader = BoundedReader::new(&over_limit);
+    assert_eq!(
+        ExtensionObjectDefinition::parse(&mut reader, Depth::new(), 101),
+        Err(expected.clone())
+    );
+    assert_eq!(reader.remaining(), over_limit.len() - 12);
+    for id in [101, 122] {
+        assert_eq!(parse(&envelope(id, &over_limit)), Err(expected.clone()));
+        let wire = envelope(id, &at_limit);
+        let parsed = parse(&wire).unwrap();
+        assert_eq!(encode(&parsed, Depth::new()).unwrap(), wire);
+    }
+}
+
+#[test]
 fn opcua_structure_types_and_null_or_empty_fields_are_preserved() {
     for kind in 0..=4_u32 {
         for count in [-1_i32, 0] {

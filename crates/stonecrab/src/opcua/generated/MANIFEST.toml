@@ -113,6 +113,9 @@ ExtensionObjectDefinition = [
   "X509IdentityToken",
 ]
 
+[options.array_limits]
+StructureField = 1024
+
 [options.external]
 DataValue = "crate::opcua::codec::DataValue"
 DiagnosticInfo = "crate::opcua::codec::DiagnosticInfo"

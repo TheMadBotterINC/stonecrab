@@ -35,6 +35,10 @@ ExtensionObjectDefinition = [
   "StructureDefinition", "StructureField",
 ]
 
+# Match PlcStruct::MAX_FIELDS before decoding the metadata vector.
+[array_limits]
+StructureField = 1024
+
 [external]
 PascalString = "crate::opcua::codec::UaString"
 PascalByteString = "crate::opcua::codec::UaByteString"

@@ -249,6 +249,7 @@ pub(super) fn options(
             })
             .collect(),
         depth: None,
+        array_limits: BTreeMap::new(),
         external: BTreeMap::new(),
     }
 }

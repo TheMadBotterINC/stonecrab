@@ -1759,6 +1759,13 @@ impl ExtensionObjectDefinition {
                         max: reader.remaining(),
                     });
                 }
+                if array_count > 1024 {
+                    return Err(ParseError::CountLimit {
+                        field: "fields",
+                        count: array_count,
+                        max: 1024,
+                    });
+                }
                 let mut array_items = Vec::new();
                 for _ in 0..array_count {
                     array_items.push(StructureField::parse(reader, depth, 103)?);
