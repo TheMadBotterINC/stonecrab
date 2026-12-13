@@ -5,11 +5,30 @@ Implementation baseline: the commit that last modified this file
 (`git log -1 --format=%h -- STATUS.md`). Every alpha slice updates this file in
 its own commit; the slice log below records what each one landed.
 
-## Native cyclic and event subscriptions (S118, 2026-12-13)
-
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
-The opt-in OPC UA driver now supports all three native subscription kinds.
+
+## Custom OPC UA structure reads (S119, 2026-12-13)
+
+The opt-in driver reads a local scalar binary ExtensionObject as an ordered
+`PlcValue::Struct`. It resolves a matching type definition or legacy dictionary
+on the same Session. If neither supplies a layout, the caller gets the encoding
+ID and original bytes. See the [driver guide](crates/stonecrab/docs/components/opcua.md#custom-structure-reads)
+and [ADR-0056](docs/adr/0056-opcua-structure-reads.md) for supported fields,
+limits and error handling.
+
+The [local checks](docs/evidence/opcua-s119.md) passed 2,807 tests and
+26 separate open62541 cases, including repeated and mixed reads. All
+13,630 handwritten OPC UA lines were covered. The independent server
+supplied modern metadata and three required scalar fields. Legacy lookup,
+arrays and optional fields were verified locally with scripted or unit
+tests. Hardware and hosted CI remain unverified.
+
+Next is S120, writing custom structures using a resolved layout.
+
+## Native cyclic and event subscriptions (S118, 2026-12-13)
+
+S118 completed support for all three native subscription kinds.
 [Cyclic reports](crates/stonecrab/docs/components/opcua.md#native-cyclic-subscriptions)
 repeat the most recent sample in request order, preserving its original
 timestamps and quality. [Event subscriptions](crates/stonecrab/docs/components/opcua.md#native-event-subscriptions)
@@ -22,8 +41,6 @@ limits. The [local checks](docs/evidence/opcua-s118.md) passed 2,763 tests,
 instrumented lines and 64 branch outcomes changed in this slice. All 12,963
 handwritten OPC UA lines were covered. The new open62541 tests used anonymous
 sessions with SecurityPolicy None. Hardware and hosted CI remain unverified.
-
-Next is S119, reading OPC UA custom structures from type definitions.
 
 ## Shared OPC UA subscriptions (S116 and S117, 2026-12-13)
 
