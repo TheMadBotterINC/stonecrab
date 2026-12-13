@@ -5,11 +5,15 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Added (S118)** native OPC UA cyclic and event subscriptions. A cyclic
+  request repeats each tag's latest sample in request order and counts skipped
+  ticks. Event subscriptions select fields through `SubscribeOptions` or the
+  address and return one ordered structure per event. A malformed field count
+  produces an error for that event without discarding the rest of the batch.
 - **Added (S115–S117)** native OPC UA change-of-state subscriptions through
   `Connection::subscribe`. Receivers share one Publish request per session and
   drive channel renewal. `unsubscribe_and_wait()` waits for server cleanup.
-  After a disconnect the application must subscribe again. Cyclic and event
-  subscriptions remain unsupported on OPC UA.
+  After a disconnect the application must subscribe again.
 - **Added (S114)** per-tag sampling intervals, server queue sizes and ordered
   event fields through `SubscribeOptions`. Polling drivers reject explicit native
   parameters before I/O. The native queue reports per-tag setup refusals,

@@ -5,9 +5,9 @@ in neither `default` nor `full`, as `tls` is (decision E17, ADR-0034), and it ne
 address grammar, public `OpcuaDriver`, binary codecs, generated services, TCP framing,
 None and the three modern RSA policies for channel/session setup and a bounded request lane. End-to-end scalar Read is available since S92; S95 adds extended values, arrays and matrices.
 All 23 pinned upstream codec vectors introduced in S93 now round-trip. There are
-22 byte-exact matches and one canonical numeric `NodeId` in a Read. S115 decodes
-the data change body (encoding id 811) in Publish. `EventFilter` and
-`EventNotificationList` remain opaque. The XML adapter and fixtures are repository-only.
+22 byte-exact matches and one canonical numeric `NodeId` in a Read. The codec handles
+data changes, status changes, `EventFilter` and `EventNotificationList`.
+The XML adapter and fixtures are repository-only.
 S94 adds bounded MSG splitting/reassembly under the existing request lane. A large request
 is preflighted before any bytes are sent, C/F chunks keep their request id and advance
 sequence numbers, and a peer ABORT fails only its request with the exact status. Partial
@@ -26,7 +26,7 @@ socket and starts no discovery.
 | Built-in types of the binary encoding: String, `ByteString`, Guid, `DateTime`, `StatusCode`, `NodeId`, `ExpandedNodeId`, `QualifiedName`, `LocalizedText` (crate-private) | build-tested |
 | Recursive and open types of the binary encoding: Variant (25 types, arrays, dimensions), `DataValue`, `DiagnosticInfo`, the `ExtensionObject` envelope with Raw, Xml and Null bodies, bounded in depth and in array counts (crate-private) | build-tested |
 | TCP framing: the 8-byte header, HEL, ACK, ERR, OPN, CLO and MSG bodies, the asymmetric header of policy None, the symmetric and sequence headers, and a bounded chunk `Framer` (crate-private) | build-tested |
-| Generated 53-case connection/read/write/discovery/identity/browse and change-of-state service bodies and 274 status names; Known `ExtensionObject` dispatch (crate-private) | build-tested |
+| Generated codec with 61 service and nested body cases, including subscription filters and notifications, and 274 status names (crate-private) | build-tested |
 | Bounded service exchange lane: correlation, sender priority, headers, sequence/channel/token checks, ERR and `ServiceFault` (crate-private) | build-tested |
 | Policy-None HEL/ACK, OPN Issue, CLO and counter handoff (crate-private) | interoperability-tested with open62541 |
 | Public driver and anonymous None connection/session | interoperability-tested with open62541 |
@@ -34,7 +34,7 @@ socket and starts no discovery.
 | Staged scalar, array and matrix writes with explicit read-write access | interoperability-tested with open62541 |
 | Typed browse and readback | interoperability-tested with open62541 |
 | Native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. The public API is also simulator-tested against a first-party wire responder. |
-| Cyclic and event subscriptions | not supported |
+| Native cyclic and event subscriptions | interoperability-tested locally with open62541 v1.5.9 on anonymous None sessions. Cyclic reports preserved the timestamps of a constant value. Events returned `Severity` followed by a localized `Message`. |
 | Bounded PEM client key loading (RSA PKCS#8), certificate chain/thumbprint and SAN application URI | build-tested |
 | Asymmetric OPN signing/encryption and remote-key binding (crate-private) | interoperability-tested with open62541 for all three modern policies |
 | Server trust preparation: explicit opt-out, PEM/DER store, constant-time pin and fail-closed verifier (crate-private) | build-tested |
@@ -277,8 +277,9 @@ and 7.1) that the secure channel of slice S90 will drive through a `FramedTransp
 ## Generated service bodies
 Since S88, the uniform service layer is generated from the three pinned PLC4X models
 under `upstream/mspec/opcua/`. The production output is private to this crate. There are
-53 enabled cases including subscription setup, Publish, status changes and deletion, with first-party positive and
-negative vectors under `fixtures/opcua/services`, deterministic regeneration and the
+61 enabled cases including subscription setup, event filters, Publish, status changes
+and deletion, with first-party positive and negative vectors under
+`fixtures/opcua/services`, deterministic regeneration and the
 `fuzz_opcua_service` target. Generated code has vector coverage; all handwritten OPC UA
 code keeps its 100% line coverage floor.
 
@@ -294,10 +295,10 @@ unrecognized number has no invented name.
 
 ## Native change-of-state subscriptions
 
-`Connection::subscribe` creates one server subscription per request. Use
-`SubscriptionKind::ChangeOfState` and choose a local `QueuePolicy`. The
-connection advertises `SubscriptionMode::Native`. Cyclic and event requests
-return `Unsupported(Operation::Subscribe)` before any I/O.
+`Connection::subscribe` creates one server subscription per request. Choose
+`SubscriptionKind::ChangeOfState` for the initial value and subsequent data
+changes. Cyclic and event requests use the same native subscription mechanism.
+Choose a local `QueuePolicy` for each request.
 
 This example waits for one change on an existing OPC UA connection and then
 requests server cleanup. A receiver can wait indefinitely on an unchanged tag.
@@ -346,7 +347,105 @@ protocol status. Accepted tags continue to deliver `ReadItem` values with
 quality and available source and server timestamps. When every tag is refused,
 the driver deletes the server subscription and the stream ends without events.
 
-### Scheduling and limits
+## Native cyclic subscriptions
+
+`SubscriptionKind::Cyclic(period)` sets one positive reporting period for all
+tags in the request. The server sends changes. At each tick, Stonecrab emits
+one batch in request order, skipping tags until their first sample arrives.
+Each call to `recv()` yields one `ReadItem` from the batch. Repeating a sample
+preserves its quality, local receipt time and any source and server timestamps.
+
+The requested publishing interval is the shortest of the reporting period and
+all explicit sampling intervals. The server can revise its publishing interval.
+The local reporting period stays fixed. A late caller gets the latest batch
+and `loss().skipped` counts missed ticks once samples are available.
+
+This example requests 250 ms sampling and reports the latest value every second.
+
+```rust
+use std::time::Duration;
+use stonecrab::{
+    Connection, QueuePolicy, Result, SubscribeOptions, SubscribeRequest, SubscriptionKind, Tag,
+};
+
+async fn report_three(connection: &dyn Connection, tag: Tag) -> Result<()> {
+    let sampling = SubscribeOptions::default().with_sampling_interval(Duration::from_millis(250));
+    let request = SubscribeRequest::builder(
+        connection.limits(),
+        SubscriptionKind::Cyclic(Duration::from_secs(1)),
+        QueuePolicy::Backpressure,
+    )
+    .tag_with_options(tag, sampling)
+    .build()?;
+    let mut stream = connection.subscribe(request).await?;
+    for _ in 0..3 {
+        let Some(item) = stream.recv().await? else {
+            break;
+        };
+        println!("{:?} sampled at {:?}", item.outcome(), item.sampled_at());
+    }
+    let loss = stream.unsubscribe_and_wait().await?;
+    println!("Skipped {} ticks", loss.skipped);
+    Ok(())
+}
+```
+
+## Native event subscriptions
+
+Use `SubscriptionKind::Event` on an event source. Stonecrab monitors
+`EventNotifier` (attribute 12) with a zero sampling interval. The filter selects
+named properties of `BaseEventType` in namespace zero, without a where clause.
+Each tag needs at least one field. Select fields in order with
+`with_event_field` or write the keys in the address, for example
+`ns=1;s=events/Source|Severity=1,Message=1`. Only the keys select fields.
+Both forms may be combined if their field names and order match. Empty or
+conflicting selections and index ranges fail with `InvalidConfig` before I/O.
+Field names across the request must fit `max_buffered_bytes`.
+
+This example takes a source tag and requests severity followed by a localized
+message. `Backpressure` keeps consecutive events for the same tag distinct.
+
+```rust
+use stonecrab::{
+    Connection, PlcValue, QueuePolicy, Result, SubscribeOptions, SubscribeRequest,
+    SubscriptionKind, Tag,
+};
+
+async fn next_alarm(connection: &dyn Connection, source: Tag) -> Result<()> {
+    let fields = SubscribeOptions::default()
+        .with_event_field("Severity")?
+        .with_event_field("Message")?;
+    let request = SubscribeRequest::builder(
+        connection.limits(),
+        SubscriptionKind::Event,
+        QueuePolicy::Backpressure,
+    )
+    .tag_with_options(source, fields)
+    .build()?;
+    let mut stream = connection.subscribe(request).await?;
+    if let Some(item) = stream.recv().await? {
+        match item.outcome() {
+            Ok(PlcValue::Struct(event)) => {
+                println!("{:?} {:?}", event.get("Severity"), event.get("Message"));
+            }
+            other => eprintln!("Unexpected event result {other:?}"),
+        }
+    }
+    let loss = stream.unsubscribe_and_wait().await?;
+    println!("Loss counters {loss:?}");
+    Ok(())
+}
+```
+
+Each `EventFieldList` becomes a separate item, even when one Publish contains
+several events for the same tag. Values map by position into an ordered
+`PlcValue::Struct`. A field count mismatch produces `MalformedData` on that
+item and subsequent events still arrive. Event fields carry no event-wide
+status or timestamps. Select `Time` explicitly to receive it as a field.
+The local queue policy still applies, so `CoalesceLatest` can replace pending
+events for the same tag.
+
+## Subscription scheduling and limits
 
 Keep polling `recv()` while you need updates. One outstanding Publish request
 serves all subscriptions on a session. Waiting receivers drive delivery and
@@ -359,6 +458,7 @@ Set `max_pending_requests` to at least two to leave room for foreground
 operations during Publish. `max_items_per_request` bounds both the tags in
 one request and the number of subscriptions on a session, including setup and
 pending deletion. `max_queued_events` bounds each local queue independently.
+`CoalesceLatest` requires at least one queue slot per requested tag.
 Monitor `loss()` for server overflow indications, sequence gaps and unknown
 notifications as well as local drops and coalescing. Missing messages are
 counted without a Republish request.
@@ -427,8 +527,8 @@ Register `Arc::new(OpcuaDriver::new())` with `DriverRegistry`, then connect to
 `opcua://host:4840/path?security-policy=NONE` for an explicit unprotected session. The port
 is required. `Basic256Sha256` is the secure default and requires the provisioned client key
 and server certificate described below. Read and staged write are available; writes need
-read-write access. Typed browse and native change-of-state subscriptions are available.
-Ping remains unsupported.
+read-write access. Typed browse and native change-of-state, cyclic and event
+subscriptions are available. Ping remains unsupported.
 
 TCP, HEL/ACK, OPN Issue, `CreateSession` and anonymous `ActivateSession` share one
 `handshake-timeout-ms` deadline (60000 by default, exposed as `Timeouts.connect`). The
@@ -501,8 +601,9 @@ late read failure cannot replace Closing/Closed. An unpolled read may hold its t
 lease until resumed/dropped; the close itself still has its request-timeout bound.
 
 The 35-case shared contract suite passes 24 cases with 11 named skips, including
-six that require polling. Separate public tests check native delivery, individual
-refusals, explicit and deferred deletion, and disconnect recovery. The independent peer verifies
+six that require polling. Separate public tests check native delivery, cyclic
+timing, ordered events, individual refusals, explicit and deferred deletion,
+and disconnect recovery. The independent peer verifies
 18 scalar types, arrays, 2D/3D matrices and large arrays plus named deferred-kind errors
 in one batch. It also checks an unknown node and runs the finite
 `opcua_read` example against `ns=1;s=scalar/Int32`.

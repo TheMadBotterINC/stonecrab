@@ -31,7 +31,7 @@ for the contracts. Upstream compatibility is claimed only where a parity row say
 | `transport` | `stonecrab::transport`, deadline-bounded transports and the Tokio TCP and UDP transports | `tokio` | no (on through `modbus`, `serial`, `tls`, `opcua`, `adapters-linux` and `testkit`) |
 | `serial` | the serial transport in `stonecrab::transport` (`SerialFactory`, `SerialTransport`) | `transport`, `serial2` | no (on through `modbus`) |
 | `tls` | the TLS transport in `stonecrab::transport` (`TlsFactory`, `TlsSettings`) and, with `modbus`, `modbus-tcp:tls` | `transport`, `rustls` and `tokio-rustls` on the `ring` provider (C code: needs a C compiler) | no |
-| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: anonymous None connect/read/close, chunking, extended values, endpoint selection, Bytes/LocalizedText and typed read metadata through S98, explicitly opted-in plain username sessions and separate credential channel in S99, staged checked writes with explicit read-write access in S100; all three modern policies in `SIGN`/`SIGN_ENCRYPT` connect/read/write/close with secure discovery and certificate proofs through S107; protected username/X.509 identities in S108; operation-driven renewal and known idle-expiry recovery in S109; request-driven reconnect in S110; typed browse and native change-of-state subscriptions in S113–S117 | `transport` | no |
+| `opcua` | `stonecrab::opcua`, the OPC UA client in progress: anonymous None connect/read/close, chunking, extended values, endpoint selection, Bytes/LocalizedText and typed read metadata through S98, explicitly opted-in plain username sessions and separate credential channel in S99, staged checked writes with explicit read-write access in S100; all three modern policies in `SIGN`/`SIGN_ENCRYPT` connect/read/write/close with secure discovery and certificate proofs through S107; protected username/X.509 identities in S108; operation-driven renewal and known idle-expiry recovery in S109; request-driven reconnect in S110; typed browse and native change-of-state, cyclic and event subscriptions in S113–S118 | `transport` | no |
 | `boards` | `stonecrab::boards`, direct board adapters: the MAX31855 thermocouple converter over an `SpiBus` and the ADXL345 accelerometer over an `I2cBus` | `sensors` | no |
 | `adapters-linux` | `LinuxSpiDev`, a `/dev/spidev` node read on a worker thread | `boards`, `transport` | no |
 | `testkit` | `stonecrab::testkit`, fakes, scripted peers, golden-vector loader and the driver contract suite | `transport`, `serde`, `serde_json`, `toml`, Tokio `macros` | no |
@@ -70,7 +70,7 @@ operations.
 | Object PLC Mapping (`PlcEntity`, `plc_entity!`, `EntityManager`, always built): a struct mapped to tags by a declarative macro or by hand, read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested |
 | Core browse types/builders and provided `Connection::browse` (S111) | build-tested; default Unsupported checked by the shared contract suite; OPC UA typed browse since S113 |
 | OPC UA browse | interoperability-tested with open62541 |
-| OPC UA native change-of-state subscriptions | interoperability-tested with open62541 on an anonymous None session. Cyclic and event subscriptions remain unsupported. |
+| OPC UA native change-of-state, cyclic and event subscriptions | interoperability-tested locally with open62541 on anonymous None sessions |
 | Device discovery | not supported |
 | `sensors`: synthetic profiles against the simulator | simulator-tested |
 | `sensors`: synthetic profiles against a Modbus TCP server | interoperability-tested |
@@ -78,11 +78,13 @@ operations.
 | `boards`: ADXL345 over I2C (identity, configuration, decode, FIFO sample blocks with overflow and loss), over a scripted bus; no Linux I2C backend yet | simulator-tested |
 | Hardware verification | planned |
 
-For OPC UA, call `Connection::subscribe` with `SubscriptionKind::ChangeOfState`.
+For OPC UA, call `Connection::subscribe` with `SubscriptionKind::ChangeOfState`
+for data changes, `Cyclic(period)` to repeat the latest samples, or `Event`
+to receive an ordered structure of selected fields.
 Check `refused()` for individual setup failures. Calling `recv()` drives the
 shared Publish request and channel renewal. Use `unsubscribe_and_wait().await`
 to wait for server cleanup. After a disconnect, subscribe again explicitly.
-See the native subscription example in the `stonecrab::opcua` module docs.
+See the native subscription examples in the `stonecrab::opcua` module docs.
 
 `interoperability-tested` means the code ran against an independent server.
 OPC UA was checked locally against open62541 v1.5.9. Modbus CI used

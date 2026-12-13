@@ -26,7 +26,7 @@ too; an unknown write outcome is never collapsed into a rejection or replayed.
 | The same boundary on a real wire, through `stonecrab::modbus` (reads) | interoperability-tested |
 | Subscription types and their bounded event queue: `SubscribeRequest`, `Subscription`, `QueuePolicy`, `LossCounters` | simulator-tested (unit and property tests; the simulator and `modbus` poll through them since S55) |
 | Polling subscriptions: the shared producer behind `Connection::subscribe` of the simulator and `modbus` | simulator-tested |
-| Native subscription contract (S114, ADR-0052) | simulator-tested with an in-memory producer. OPC UA change-of-state subscriptions are interoperability-tested with open62541. |
+| Native subscription contract (S114, ADR-0052) | simulator-tested with an in-memory producer. OPC UA change-of-state, cyclic and event subscriptions are interoperability-tested locally with open62541. |
 | Connection cache: `ConnectionCache`, `LeasedConnection` (ADR-0030) | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Event pump: `EventPump`, `TagBatch`, `BatchEvent` (ADR-0031): timer batches on connections or cache leases; no subscription trigger, configuration files or value transformations | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
 | Object PLC Mapping: `PlcEntity`, `EntityField`, `FieldValue`, `plc_entity!`, `EntityManager`, `ConnectedEntity` (ADR-0033): entities read, written, connected and merged through cache leases, per-field cache durations, aliases; no runtime proxy | simulator-tested (the simulator and Modbus TCP over the fake transport, on the fake clock) |
@@ -107,14 +107,18 @@ other tags succeed. Each refusal needs a unique tag ID, counts toward
 `record_native_loss` adds server overflow indications, missing sequence numbers
 and unrecognized notifications to separate saturating counters in `LossCounters`.
 One overflow indication may cover several lost samples. These counters are
-independent of local queue loss and skipped polling ticks.
+independent of local queue loss and skipped ticks. `LossCounters::skipped`
+also counts missed native cyclic reports once samples are available.
 
 When a producer calls `end(ErrorKind::Disconnected)`, a waiting receiver wakes
 and `recv()` drains queued events before returning `None`. The consumer can inspect
-`end_reason()` to distinguish a failure from ordinary sender drop. OPC UA supports
-`SubscriptionKind::ChangeOfState` and reports `SubscriptionMode::Native`. The
-consumer drives delivery by polling `recv()`. After a disconnect, create a
-new subscription explicitly.
+`end_reason()` to distinguish a failure from ordinary sender drop.
+
+OPC UA reports `SubscriptionMode::Native` for `ChangeOfState`, `Cyclic(period)`
+and `Event`. The cyclic period belongs to the request. For all three kinds
+`stream.interval()` returns `None` because the driver uses native monitoring.
+The consumer drives delivery by polling `recv()`. After a disconnect, create
+a new subscription explicitly.
 
 Dropping a subscription or calling `unsubscribe()` stops local delivery and
 discards queued events. A native driver can defer server cleanup. Call

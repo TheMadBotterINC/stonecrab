@@ -22,11 +22,11 @@ write access, and run the same code against a built-in simulator with no network
 hardware. It has been checked against independent Modbus servers (pymodbus 3.8.6,
 libmodbus 3.1.11 and diagslave 3.6) and has never touched a physical device. **It is alpha
 software and is not for production use yet**. Modbus and the simulator use polling.
-The opt-in OPC UA driver in this checkout supports native change-of-state
-subscriptions. Device discovery remains unsupported. Hosted runs tested Modbus
-RTU and ASCII against diagslave 3.6 through a TCP gateway and a pseudo-terminal
-pair. Physical serial devices and electrical lines remain unverified. The APIs
-may change before 1.0.
+The opt-in OPC UA driver in this checkout supports native change-of-state,
+cyclic and event subscriptions. Device discovery remains unsupported. Hosted
+runs tested Modbus RTU and ASCII against diagslave 3.6 through a TCP gateway
+and a pseudo-terminal pair. Physical serial devices and electrical lines remain
+unverified. The APIs may change before 1.0.
 
 ## Add it
 ```sh
@@ -70,11 +70,12 @@ OPC UA supports bounded hierarchical browsing, variable types, access flags and
 subtree filtering ([ADR-0051](docs/adr/0051-opcua-typed-browse.md)). Modbus and
 the simulator retain the unsupported default for browse.
 
-For OPC UA data changes, call `Connection::subscribe` with
-`SubscriptionKind::ChangeOfState`. Keep calling `recv()` to receive changes and
-drive channel renewal. Inspect `refused()` for setup errors and subscribe again
-after a disconnect. Cyclic and event subscriptions remain unsupported. See the
-[example and cleanup rules](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions).
+Call `Connection::subscribe` on an OPC UA connection to
+[receive changes](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions),
+[repeat the latest samples on a timer](crates/stonecrab/docs/components/opcua.md#native-cyclic-subscriptions)
+or [select event fields](crates/stonecrab/docs/components/opcua.md#native-event-subscriptions).
+Check `refused()` for individual setup errors. Calling `recv()` drives delivery
+and channel renewal. Subscribe again after a disconnect.
 
 Support levels use only the labels of the project's hardware-evidence policy
 ([`docs/SPEC.md`](docs/SPEC.md)): `build-tested`, `simulator-tested`,
@@ -113,7 +114,7 @@ changes no level). Nothing is `hardware-verified`.
 | Modbus ASCII | read, write and ping over ASCII framing on a serial-to-IP gateway (`modbus-ascii:tcp://`) or a serial port (`modbus-ascii:///dev/ttyUSB0`): every area, writes read back, a range selection, frames of 511 characters, an exception, a unit the slave does not serve | interoperability-tested (job `interop-ascii`, diagslave 3.6 as `-m ascii -a 1` on a serial device behind socat; first hosted run 40843548924, 9 of 9, on 2026-10-29; and through the driver's own serial port, job `interop-serial-port`, diagslave 3.6 and socat on a pseudo-terminal pair of a Linux host at 19200 8N1, 11 of 11 in its first hosted run, 40849466167, on 2026-10-29: no electrical line, no serial device, and a pseudo-terminal cannot show the 7E1 of the line) | `MBS-OP-READ`, `MBS-OP-WRITE`, `MBS-OP-PING`, `MBS-TRANS-TCP`, `MBS-TRANS-SERIAL`, `MBS-ASCII-SEND`, `MBS-ASCII-LRC`, `MBS-ASCII-WIRE-MODEL`, `MBS-ASCII-TIMING`; `interop_ascii_holding_registers_are_written_and_read_back`, `interop_serial_the_silence_before_a_request_is_kept_on_the_line`; ADR-0024 |
 | Modbus ASCII | LRC errors, bad digits, a missing CR or LF, noise before the colon, a late reply after a timeout, a lost serial link and its reopen, replies from another unit | simulator-tested; the inter-frame delay before a request and a lost serial link and its reopen are also interoperability-tested on a pseudo-terminal pair (job `interop-serial-port`, first hosted run 40849466167) | `MBS-ASCII-LRC`, `MBS-ASCII-PARSE`, `MBS-ASCII-RESYNC`, `MBS-ASCII-TIMING`, `MBS-BUS-LATE-REPLY`, `MBS-BUS-CORRELATION`; `interop_serial_the_silence_before_a_request_is_kept_on_the_line`, `interop_serial_a_lost_port_is_disconnected_and_the_next_request_reopens_it` |
 | Modbus ASCII | a serial device; broadcast and shared ports | planned; broadcast and shared ports not supported | no hardware record yet (HW2); `MBS-CFG-UNIT-ID`, `MBS-BUS-SHARED-PORT` |
-| OPC UA (M3, feature `opcua`) | a client: the secure channel and session, read, write, browse and native subscriptions | anonymous None connect/read/close interoperability-tested with open62541 (S92); extended scalar, array and matrix values supported (S95); Bytes/LocalizedText and typed read metadata supported (S98); separate registry/cache credentials and explicit plain username sessions supported (S99); staged writes with explicit read-write access and checked scalar/array/matrix encoding supported (S100); endpoint selection/overrides and private GetEndpoints probe checked (S96); pinned upstream codec corpus checked (S93), bounded request/response chunking tested (S94); all three modern policies in SIGN/SIGN_ENCRYPT and secure discovery/certificate proofs interoperability-tested (S106/S107); protected username/X.509 identities interoperability-tested on secure channels (S108); operation-driven renewal and idle channel/session recovery interoperability-tested (S109); request-driven reconnect simulator-tested (S110); typed browse, readback and native data changes interoperability-tested with open62541 (S113–S117) | `docs/parity/opcua.md` (slices S76 to S123 of `docs/POST_ALPHA_PLAN.md`); the client design is [ADR-0034](docs/adr/0034-opcua-client-design.md) (accepted S97) |
+| OPC UA (M3, feature `opcua`) | a client: the secure channel and session, read, write, browse and native subscriptions | anonymous None connect/read/close interoperability-tested with open62541 (S92); extended scalar, array and matrix values supported (S95); Bytes/LocalizedText and typed read metadata supported (S98); separate registry/cache credentials and explicit plain username sessions supported (S99); staged writes with explicit read-write access and checked scalar/array/matrix encoding supported (S100); endpoint selection/overrides and private GetEndpoints probe checked (S96); pinned upstream codec corpus checked (S93), bounded request/response chunking tested (S94); all three modern policies in SIGN/SIGN_ENCRYPT and secure discovery/certificate proofs interoperability-tested (S106/S107); protected username/X.509 identities interoperability-tested on secure channels (S108); operation-driven renewal and idle channel/session recovery interoperability-tested (S109); request-driven reconnect simulator-tested (S110); typed browse, readback and native change-of-state, cyclic and event subscriptions interoperability-tested locally with open62541 v1.5.9 (S113–S118) | `docs/parity/opcua.md` (slices S76 to S123 of `docs/POST_ALPHA_PLAN.md`); the client design is [ADR-0034](docs/adr/0034-opcua-client-design.md) (accepted S97) |
 | Simulator (`sim`) | read, write, scripted failures, bounded read retry | simulator-tested | driver contract suite; `docs/parity/sim.md` |
 | Connection cache (`ConnectionCache`, core) | one lease at a time per connection string, waiters in arrival order, the lease, wait, idle, ping and close bounds, eviction and close; subscription restore not supported | simulator-tested | the simulator and Modbus TCP over the fake transport, on the fake clock; `TOOL-CC-*` in `docs/parity/tools.md`; ADR-0030 |
 | Event pump (`EventPump`, core) | named batches read at an interval after an initial delay, on a connection or a lease from the connection cache; a tick during a running fetch skipped and counted, a pause after failed fetches, start, stop and close, one consumer with at most one queued event per batch; subscription trigger, configuration files and value transformations not supported | simulator-tested | the simulator and Modbus TCP over the fake transport, on the fake clock; `TOOL-EP-*` in `docs/parity/tools.md`; ADR-0031 |
