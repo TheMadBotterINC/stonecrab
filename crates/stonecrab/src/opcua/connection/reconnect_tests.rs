@@ -729,3 +729,40 @@ fn opcua_a_late_lifecycle_update_cannot_overwrite_a_terminal_state() {
     );
     assert_eq!(connection.state(), ConnectionState::Closed);
 }
+
+#[test]
+fn opcua_a_lost_publish_wakes_the_observer_on_each_replacement_session() {
+    let rig = Rig::new();
+    let connection = connect(&rig, policy(), Duration::from_millis(10));
+    replacement(&rig);
+    for attempt in 1..=2 {
+        let request = crate::SubscribeRequest::builder(
+            connection.limits(),
+            crate::SubscriptionKind::ChangeOfState,
+            crate::QueuePolicy::Backpressure,
+        )
+        .tag(tag("missing", 65535))
+        .tag(tag("value", 42))
+        .build()
+        .unwrap();
+        let mut stream = block_on_with(&rig.clock, connection.subscribe(request)).unwrap();
+        let watch = connection.watch_state();
+        assert_eq!(watch.current(), ConnectionState::Connected);
+        let mut changed = watch.changed();
+        let wake = crate::testkit::CountingWaker::new();
+        assert!(crate::testkit::poll_once_with(&mut changed, &wake.waker()).is_pending());
+        rig.device.disconnect();
+        assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+        assert_eq!(stream.end_reason(), Some(ErrorKind::Disconnected));
+        assert_eq!(wake.count(), 1);
+        block_on_with(&rig.clock, changed).unwrap();
+        assert_eq!(
+            watch.current(),
+            ConnectionState::Reconnecting {
+                attempt: 1,
+                next_at: rig.clock.now() + Duration::from_millis(5),
+            }
+        );
+        assert_eq!(rig.factory.opens().len(), attempt);
+    }
+}

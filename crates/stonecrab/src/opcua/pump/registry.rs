@@ -235,6 +235,9 @@ impl Drop for Reservation<'_> {
         if self.id.is_none() && self.transmitted.load(Ordering::Acquire) {
             self.session.lane.fail(disconnected());
             pump.terminate(Some(ErrorKind::Disconnected));
+            if let Some(owner) = pump.owner.upgrade() {
+                owner.observe_failure();
+            }
         }
         pump.signal.notify();
     }

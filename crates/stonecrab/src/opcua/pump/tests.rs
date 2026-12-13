@@ -35,9 +35,11 @@ impl Rig {
             }
             let id = u32::from_le_bytes(wire.get(20..24).unwrap().try_into().unwrap());
             seen.fetch_add(1, Ordering::Relaxed);
-            seq = seq.checked_add(1).unwrap();
             match handler(request) {
-                Reaction::Reply(body) => Reaction::Reply(message(seq, id, 17, 29, &body)),
+                Reaction::Reply(body) => {
+                    seq = seq.checked_add(1).unwrap();
+                    Reaction::Reply(message(seq, id, 17, 29, &body))
+                }
                 other @ (Reaction::Silence | Reaction::Close | Reaction::ReplyThenClose(_)) => {
                     other
                 }
@@ -485,4 +487,73 @@ fn opcua_a_contended_pump_reschedules_cleanup_without_sending_twice() {
     drop(locked);
     block_on_with(&rig.clock, cleanup).unwrap();
     assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+}
+
+#[test]
+fn opcua_dropping_create_before_its_reply_retires_the_session_and_notifies_watchers() {
+    use crate::{Connection, ConnectionState};
+    let rig = Rig::new(|service| {
+        assert!(matches!(service, Service::CreateSubscriptionRequest { .. }));
+        Reaction::Silence
+    });
+    let session = Arc::into_inner(rig.session).unwrap();
+    let connection = crate::opcua::connection::OpcuaConnection::new(
+        session,
+        OpcuaDriver::new(),
+        rig.config,
+        Arc::new(rig.clock.clone()),
+    );
+    let watch = connection.watch_state();
+    let mut admission = connection.subscribe(request(1));
+    assert!(crate::testkit::poll_once(&mut admission).is_pending());
+    assert_eq!(watch.current(), ConnectionState::Connected);
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 1);
+    drop(admission);
+    assert!(matches!(
+        watch.current(),
+        ConnectionState::Reconnecting { attempt: 1, .. }
+    ));
+    assert!(connection.current().lane.is_failed());
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the scripted peer rejects all other generated services"
+)]
+fn opcua_dropping_pending_monitored_items_leaves_one_resumable_delete() {
+    let rig = Rig::new(|service| match service {
+        Service::CreateSubscriptionRequest { request_header, .. } => {
+            create(request_header.request_handle, 50.0)
+        }
+        Service::CreateMonitoredItemsRequest { .. } => Reaction::Silence,
+        Service::DeleteSubscriptionsRequest {
+            request_header,
+            subscription_ids,
+        } => deletion(request_header.request_handle, subscription_ids),
+        _ => panic!("unexpected request"),
+    });
+    let mut setup = Box::pin(subscribe(
+        Arc::clone(&rig.session),
+        Arc::new(rig.clock.clone()),
+        &rig.config,
+        request(2),
+    ));
+    assert!(crate::testkit::poll_once(&mut setup).is_pending());
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 2);
+    drop(setup);
+    assert!(rig.session.pump.lock().deleting.contains(&9));
+    let deadline = Deadline::after(rig.clock.now(), Duration::from_secs(1)).unwrap();
+    for _ in 0..2 {
+        block_on_with(
+            &rig.clock,
+            rig.session
+                .flush_deletes(deadline, &CancellationToken::new()),
+        )
+        .unwrap();
+    }
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 3);
+    assert!(rig.session.pump.lock().deleting.is_empty());
+    assert!(!rig.session.lane.is_failed());
 }
