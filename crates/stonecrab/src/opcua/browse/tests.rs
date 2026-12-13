@@ -1037,3 +1037,77 @@ fn opcua_browse_backpressure_does_not_retire_an_unsent_walk_or_lose_a_known_poin
         Some(b"retained".as_slice())
     );
 }
+
+#[test]
+fn opcua_browse_resolves_across_parents_at_the_depth_boundary_before_readback() {
+    let rig = Rig::new("&browse-max-depth=2", |service, handle| {
+        let Service::BrowseRequest {
+            nodes_to_browse, ..
+        } = service
+        else {
+            panic!("unexpected request")
+        };
+        let children = match nodes_to_browse.unwrap()[0].node_id {
+            ref id if *id == NodeId::numeric(0, 85) => vec![child(1), child(2)],
+            ref id => {
+                let mut variable = child(if *id == NodeId::numeric(1, 1) { 42 } else { 43 });
+                variable.node_class = NodeClass::NodeClassVariable;
+                variable.display_name.text = Some(UaString::new(""));
+                variable.browse_name.name = UaString::new("counter");
+                vec![variable]
+            }
+        };
+        page(handle, false, vec![result(&[], children)])
+    });
+    let response = rig.browse("");
+    let item = &response.items()[0];
+    let nodes = item.outcome().as_ref().unwrap();
+    assert!(item.truncated());
+    assert_eq!(nodes.len(), 4);
+    assert_eq!(nodes[0].options()["node-class"], "Object");
+    assert!(!nodes[0].options().contains_key("data-type"));
+    assert!(!nodes[0].readable() && !nodes[0].writable());
+    assert_eq!(nodes[2].parent(), Some(0));
+    assert_eq!(nodes[3].parent(), Some(1));
+    assert_eq!(nodes[2].name(), "counter");
+    assert_eq!(nodes[3].options()["browse-name"], "counter");
+    assert_eq!(nodes[3].options()["node-class"], "Variable");
+    assert_eq!(nodes[2].address().canonical(), "ns=1;i=42;DINT");
+    assert_eq!(rig.device.reads(), 1);
+    let request = crate::ReadRequest::builder(rig.connection.limits())
+        .tag(crate::Tag::new(
+            TagId::new("counter").unwrap(),
+            Arc::clone(nodes[2].address()),
+        ))
+        .build()
+        .unwrap();
+    let read = block_on_with(&rig.clock, rig.connection.read(request)).unwrap();
+    assert_eq!(
+        read.items()[0].outcome().as_ref().unwrap(),
+        &crate::PlcValue::I32(42)
+    );
+    assert_eq!(rig.device.reads(), 2);
+    let again = rig.browse("**");
+    assert_eq!(
+        again.items()[0].outcome().as_ref().unwrap()[3]
+            .address()
+            .canonical(),
+        "ns=1;i=43;DINT"
+    );
+    assert_eq!(rig.device.reads(), 2);
+}
+
+#[test]
+fn opcua_browse_rejects_invalid_browse_name_even_with_a_display_name() {
+    let rig = Rig::new("", |_service, handle| {
+        let mut bad = child(1);
+        bad.browse_name.name = UaString::from_bytes(vec![0xff]);
+        page(handle, false, vec![result(&[], vec![bad])])
+    });
+    let error = block_on_with(
+        &rig.clock,
+        rig.connection.browse_walk(rig.request(&[""], 10)),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MalformedData);
+}

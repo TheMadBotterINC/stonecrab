@@ -323,7 +323,13 @@ impl OpcuaConnection {
                         None => session.insert(self.ready(deadline, &cancel).await?),
                     };
                     let (outcome, truncated) = crate::opcua::browse::walk(
-                        session, root, options, budget, deadline, &cancel,
+                        session,
+                        root,
+                        options,
+                        budget,
+                        self.limits.max_items_per_request(),
+                        deadline,
+                        &cancel,
                     )
                     .await?;
                     if let Ok(nodes) = &outcome {

@@ -15,6 +15,7 @@ use crate::opcua::generated::browse_description::BrowseDescription;
 use crate::opcua::generated::browse_direction::BrowseDirection;
 use crate::opcua::generated::browse_result::BrowseResult as Page;
 use crate::opcua::generated::extension_object_definition::ExtensionObjectDefinition as Service;
+use crate::opcua::generated::node_class::NodeClass;
 use crate::opcua::generated::reference_description::ReferenceDescription;
 use crate::opcua::generated::view_description::ViewDescription;
 use crate::opcua::options::OpcuaOptions;
@@ -266,6 +267,7 @@ struct Work {
 struct Walk {
     nodes: Vec<BrowseNode>,
     pending: VecDeque<Work>,
+    variables: Vec<(usize, NodeId)>,
     visited: BTreeSet<String>,
     max_nodes: usize,
     max_total: u32,
@@ -283,6 +285,7 @@ impl Walk {
                 depth: 0,
             }]),
             nodes: Vec::new(),
+            variables: Vec::new(),
             max_nodes,
             max_total: options.browse_max_total_nodes,
             max_depth: options.browse_max_depth,
@@ -313,16 +316,31 @@ impl Walk {
             self.truncated = true;
             return Ok(false);
         }
+        let browse_name = reference
+            .browse_name
+            .name
+            .text()
+            .transpose()
+            .map_err(|_utf8| malformed("browse name is not UTF-8"))?
+            .unwrap_or_default();
         let name = reference
             .display_name
             .text
             .as_ref()
-            .or(Some(&reference.browse_name.name))
             .and_then(crate::opcua::codec::UaString::text)
             .transpose()
-            .map_err(|_utf8| malformed("browse name is not UTF-8"))?
-            .unwrap_or_default();
-        let mut node = BrowseNode::new(Arc::new(OpcuaAddress::parse(&address)?), name)?;
+            .map_err(|_utf8| malformed("display name is not UTF-8"))?
+            .filter(|text| !text.is_empty())
+            .unwrap_or(browse_name);
+        let class = NodeClass::name_from_value(reference.node_class.value())
+            .and_then(|class| class.strip_prefix("nodeClass"))
+            .unwrap_or("Unspecified");
+        let mut node = BrowseNode::new(Arc::new(OpcuaAddress::parse(&address)?), name)?
+            .with_option("browse-name", browse_name)?
+            .with_option("node-class", class)?;
+        if reference.node_class == NodeClass::NodeClassVariable {
+            self.variables.push((self.nodes.len(), node_id.clone()));
+        }
         if let Some(parent) = work.index {
             node = node.with_parent(parent);
         }
@@ -359,6 +377,7 @@ pub(super) async fn walk(
     root: NodeId,
     options: &OpcuaOptions,
     max_nodes: usize,
+    capacity: std::num::NonZeroUsize,
     deadline: Deadline,
     cancel: &CancellationToken,
 ) -> Result<(std::result::Result<Vec<BrowseNode>, ItemError>, bool)> {
@@ -423,6 +442,24 @@ pub(super) async fn walk(
                 break;
             }
         }
+        // A breadth-first frontier includes every sibling page and parent at this depth.
+        // Resolve even the leaves that a depth ceiling prevents us from expanding.
+        if !walk.variables.is_empty()
+            && walk
+                .pending
+                .front()
+                .is_none_or(|next| next.depth != work.depth)
+        {
+            super::browse_metadata::enrich(
+                session,
+                &mut walk.nodes,
+                std::mem::take(&mut walk.variables),
+                capacity,
+                deadline,
+                cancel,
+            )
+            .await?;
+        }
     }
     Ok((Ok(walk.nodes), walk.truncated))
 }
@@ -437,7 +474,7 @@ fn service_status(error: &PlcError) -> Option<StatusCode> {
     }
 }
 
-fn service_item(error: PlcError) -> ItemError {
+pub(super) fn service_item(error: PlcError) -> ItemError {
     match service_status(&error) {
         Some(status) => status_item(status),
         None => ItemError::new(error),

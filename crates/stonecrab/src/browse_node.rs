@@ -64,6 +64,14 @@ impl BrowseNode {
         })
     }
 
+    /// Replace an untyped reference after resolving its variable metadata.
+    #[cfg(feature = "opcua")]
+    pub(crate) fn with_address(mut self, address: Arc<dyn ProtocolAddress>) -> Self {
+        self.value_type = address.value_type_hint();
+        self.address = address;
+        self
+    }
+
     /// Set the parent index; response assembly requires it to precede this node.
     #[must_use]
     pub const fn with_parent(mut self, parent: usize) -> Self {
