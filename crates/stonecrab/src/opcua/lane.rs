@@ -137,6 +137,10 @@ impl Lane {
         lane
     }
 
+    pub(super) fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock)
+    }
+
     /// Sends once; receiving, cancelling or dropping never replays a request.
     pub(super) fn exchange<'a>(
         &'a self,
@@ -216,8 +220,14 @@ impl Lane {
     ) -> OpFuture<'a, Service> {
         Box::pin(async move {
             self.check(deadline, cancel)?;
+            // Publish can wait for an entire keep-alive interval. Leave one slot for
+            // a read or renewal, and avoid starting renewal for a crowded Publish.
+            let keep_free = usize::from(encoding_id == 826);
+            if keep_free != 0 {
+                self.check_capacity(&self.lock(), keep_free)?;
+            }
             self.prepare(deadline, cancel).await?;
-            let request = self.reserve(None)?;
+            let request = self.reserve(None, keep_free)?;
             let header = request_header(
                 self.clock.as_ref(),
                 authentication_token,
@@ -308,16 +318,26 @@ impl Lane {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn reserve(&self, open: Option<(UaByteString, Instant)>) -> Result<Request<'_>> {
+    fn check_capacity(&self, state: &State, keep_free: usize) -> Result<()> {
+        failure(state)?;
+        if state.pending.len() >= self.max_pending.saturating_sub(keep_free) {
+            return Err(error(
+                ErrorKind::Backpressure,
+                "pending request limit reached",
+            ));
+        }
+        Ok(())
+    }
+
+    fn reserve(
+        &self,
+        open: Option<(UaByteString, Instant)>,
+        keep_free: usize,
+    ) -> Result<Request<'_>> {
         let (id, receiver) = {
             let mut state = self.lock();
-            failure(&state)?;
-            if state.pending.len() >= self.max_pending {
-                return Err(error(
-                    ErrorKind::Backpressure,
-                    "pending request limit reached",
-                ));
-            }
+            // Recheck after any wait for renewal, under the same lock as insertion.
+            self.check_capacity(&state, keep_free)?;
             let id = state.request_id.checked_add(1).ok_or_else(exhausted)?;
             state.request_id = id;
             state.pending.insert(
@@ -603,7 +623,7 @@ impl Lane {
     /// Continue the lane's counters for CLO and shut down without awaiting a reply.
     pub(super) async fn close(&self, deadline: Deadline, cancel: &CancellationToken) -> Result<()> {
         self.check(deadline, cancel)?;
-        let request = self.reserve(None)?;
+        let request = self.reserve(None, 0)?;
         let mut lease = self.writer(request.id, deadline, cancel).await?;
         let header = request_header(
             self.clock.as_ref(),

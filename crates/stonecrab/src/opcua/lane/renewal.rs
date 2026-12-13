@@ -3,7 +3,7 @@
 //! # Compatibility: docs/parity/opcua.md#OPCUA-LIFE-RENEWAL
 //! # Compatibility: docs/parity/opcua.md#OPCUA-DIV-RENEWAL-FAILURE
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Lane, Request, State, error, missing_request};
 use crate::opcua::channel::Lifetime;
@@ -30,17 +30,16 @@ impl Lane {
             || now.saturating_duration_since(state.last_activity) >= session_timeout
     }
 
-    pub(super) async fn prepare(
+    pub(in crate::opcua) fn next_renewal(&self) -> Option<Instant> {
+        self.lock().renewal.as_ref()?.lifetime.next_renewal()
+    }
+
+    pub(in crate::opcua) async fn prepare(
         &self,
         deadline: Deadline,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        if !self
-            .lock()
-            .renewal
-            .as_ref()
-            .is_some_and(|renewal| renewal.lifetime.due(self.clock.now()))
-        {
+        if self.next_renewal().is_none_or(|due| self.clock.now() < due) {
             return Ok(());
         }
         let _guard = self
@@ -56,7 +55,7 @@ impl Lane {
         else {
             return Ok(());
         };
-        let request = self.reserve(Some((UaByteString::null(), self.clock.now())))?;
+        let request = self.reserve(Some((UaByteString::null(), self.clock.now())), 0)?;
         let mut attempt = Attempt {
             lane: self,
             finished: false,

@@ -57,6 +57,18 @@ impl Rig {
         self.lane
             .exchange(&self.token, 631, read, None, &self.cancel)
     }
+    fn publish(&self) -> OpFuture<'_, Service> {
+        self.lane.exchange(
+            &self.token,
+            826,
+            |request_header| Service::PublishRequest {
+                request_header,
+                subscription_acknowledgements: None,
+            },
+            None,
+            &self.cancel,
+        )
+    }
     fn reply(value: i32) -> Script {
         Script::strict(vec![Step::respond(move |_| {
             Some(message(1, 1, 17, 29, &read_response(1, value)))
@@ -463,6 +475,36 @@ fn opcua_full_pending_table_refuses_without_sending() {
 }
 
 #[test]
+fn opcua_publish_leaves_a_slot_for_reads_without_consuming_a_refused_request_id() {
+    let rig = Rig::new(Rig::reply(7), 1);
+    assert_eq!(
+        ready(&mut rig.publish()).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 0);
+    assert_eq!(value(ready(&mut rig.request()).unwrap()), 7);
+
+    let rig = Rig::new(Script::default(), 2);
+    let mut publish = rig.publish();
+    assert!(poll(&mut publish).is_pending());
+    assert_eq!(
+        ready(&mut rig.publish()).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 1);
+    let mut read = rig.request();
+    assert!(poll(&mut read).is_pending());
+    assert!(poll(&mut publish).is_pending());
+    assert!(poll(&mut read).is_pending());
+    assert_eq!(rig.probe.sent().len(), 2);
+    assert_eq!(rig.lane.lock().request_id, 2);
+    drop(read);
+    drop(publish);
+    assert!(rig.lane.lock().pending.is_empty());
+    assert!(!rig.lane.is_failed());
+}
+
+#[test]
 fn opcua_cancelled_and_elapsed_requests_send_nothing() {
     let rig = Rig::new(Script::default(), 1);
     rig.cancel.cancel();
@@ -831,7 +873,7 @@ fn opcua_internal_lease_invariants_fail_with_typed_errors() {
 #[test]
 fn opcua_duplicate_and_unsolicited_responses_are_rejected() {
     let rig = Rig::new(Script::default(), 1);
-    let _request = rig.lane.reserve(None).unwrap();
+    let _request = rig.lane.reserve(None, 0).unwrap();
     let frame = |sequence| {
         Frame::single(Body::Message(SecureChunk {
             channel_id: 17,
@@ -1633,6 +1675,59 @@ fn renewal_replies() -> Script {
 }
 
 #[test]
+fn opcua_next_renewal_tracks_the_current_token_on_the_lane_clock() {
+    let unscheduled = Rig::new(Script::default(), 1);
+    assert_eq!(unscheduled.lane.next_renewal(), None);
+
+    let rig = scheduled(renewal_replies());
+    let clock = rig.lane.clock();
+    let now = clock.now();
+    assert_eq!(rig.lane.next_renewal(), Some(now));
+    let deadline = Deadline::after(now, Duration::from_secs(1)).unwrap();
+    block_on_with(&rig.clock, rig.lane.prepare(deadline, &rig.cancel)).unwrap();
+    let next = now.checked_add(Duration::from_millis(750));
+    assert_eq!(rig.lane.next_renewal(), next);
+    rig.clock.advance(Duration::from_millis(749));
+    assert_eq!(clock.now(), rig.clock.now());
+    block_on_with(&rig.clock, rig.lane.prepare(deadline, &rig.cancel)).unwrap();
+    assert_eq!(rig.lane.next_renewal(), next);
+    assert_eq!(rig.probe.sent().len(), 1);
+}
+
+#[test]
+fn opcua_crowded_publish_checks_capacity_before_and_after_waiting_for_renewal() {
+    let rig = scheduled(renewal_replies());
+    let gate = block_on_with(&rig.clock, rig.lane.renewal_lock.lock());
+    let mut publish = rig.publish();
+    assert!(poll(&mut publish).is_pending());
+    // Seven other requests enter the eight-slot table while Publish waits.
+    let slots = (0..7)
+        .map(|_| rig.lane.reserve(None, 0).unwrap())
+        .collect::<Vec<_>>();
+    for pending in rig.lane.lock().pending.values_mut() {
+        pending.queued = false;
+    }
+    drop(gate);
+    // A newly arriving Publish is refused without starting renewal.
+    assert_eq!(
+        ready(&mut rig.publish()).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 0);
+    // The waiting Publish can renew, but cannot take the last slot afterwards.
+    assert_eq!(
+        ready(&mut publish).unwrap_err().kind(),
+        ErrorKind::Backpressure
+    );
+    assert_eq!(rig.probe.sent().len(), 1);
+    assert!(rig.probe.sent().first().unwrap().starts_with(b"OPN"));
+    assert_eq!(rig.lane.lock().pending.len(), 7);
+    assert_eq!(value(ready(&mut rig.request()).unwrap()), 7);
+    drop(slots);
+    assert!(rig.lane.lock().pending.is_empty());
+}
+
+#[test]
 fn opcua_concurrent_requests_share_one_renewal_and_cancelling_a_waiter_keeps_the_channel() {
     let rig = scheduled(renewal_replies());
     let gate = block_on_with(&rig.clock, rig.lane.renewal_lock.lock());
@@ -1703,7 +1798,7 @@ fn opcua_full_correlation_table_does_not_turn_renewal_admission_backpressure_int
  {
     let rig = scheduled(renewal_replies());
     let slots = (0..8)
-        .map(|_| rig.lane.reserve(None).unwrap())
+        .map(|_| rig.lane.reserve(None, 0).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(
         block_on_with(&rig.clock, rig.request()).unwrap_err().kind(),
@@ -1902,7 +1997,10 @@ fn opcua_renewal_rejects_repeated_client_entropy_and_preserves_keys_on_derivatio
         } else {
             let request = rig
                 .lane
-                .reserve(Some((UaByteString::new(vec![0xa6; 32]), rig.clock.now())))
+                .reserve(
+                    Some((UaByteString::new(vec![0xa6; 32]), rig.clock.now())),
+                    0,
+                )
                 .unwrap();
             let frame = Frame::parse(&crate::opcua::responder::open_response(
                 1, request.id, 17, 30, 1000, 0,
