@@ -5,11 +5,29 @@ Implementation baseline: the commit that last modified this file
 (`git log -1 --format=%h -- STATUS.md`). Every alpha slice updates this file in
 its own commit; the slice log below records what each one landed.
 
-## Shared OPC UA subscriptions (S116 and S117, 2026-12-13)
+## Native cyclic and event subscriptions (S118, 2026-12-13)
 
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
-The opt-in OPC UA driver now supports native change-of-state subscriptions.
+The opt-in OPC UA driver now supports all three native subscription kinds.
+[Cyclic reports](crates/stonecrab/docs/components/opcua.md#native-cyclic-subscriptions)
+repeat the most recent sample in request order, preserving its original
+timestamps and quality. [Event subscriptions](crates/stonecrab/docs/components/opcua.md#native-event-subscriptions)
+return an ordered structure per event. Use Backpressure to keep repeated
+events for the same tag separate. Callers drive delivery through `recv()`.
+
+[ADR-0055](docs/adr/0055-opcua-cyclic-events.md) records the time and memory
+limits. The [local checks](docs/evidence/opcua-s118.md) passed 2,763 tests,
+603 doctests and 25 separate open62541 cases. Tests exercised all 334
+instrumented lines and 64 branch outcomes changed in this slice. All 12,963
+handwritten OPC UA lines were covered. The new open62541 tests used anonymous
+sessions with SecurityPolicy None. Hardware and hosted CI remain unverified.
+
+Next is S119, reading OPC UA custom structures from type definitions.
+
+## Shared OPC UA subscriptions (S116 and S117, 2026-12-13)
+
+S116 and S117 enabled native change-of-state subscriptions.
 See the [public example](crates/stonecrab/docs/components/opcua.md#native-change-of-state-subscriptions)
 and [ADR-0054](docs/adr/0054-opcua-shared-publish.md).
 
@@ -24,9 +42,6 @@ All 954 instrumented lines changed since S115 were covered. All seven components
 requiring 100% line coverage met it. Transport reached 98.67% and testkit reached
 97.53%. The [verification record](docs/evidence/opcua-s116-s117.md) gives the
 test boundaries. No physical device, hosted CI or release is claimed.
-
-Next is S118, cyclic reporting and event subscriptions. Both currently return
-`Unsupported`. No background task runs while callers are idle.
 
 ## Public typed browse and hardware-free acquisition (S113–S115, 2026-12-13)
 
