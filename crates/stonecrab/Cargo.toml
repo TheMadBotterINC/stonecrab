@@ -74,6 +74,11 @@ name = "opcua_read"
 required-features = ["opcua"]
 
 [[example]]
+name = "opcua_browse"
+required-features = ["opcua"]
+test = true
+
+[[example]]
 name = "sim_read"
 required-features = ["sim"]
 
