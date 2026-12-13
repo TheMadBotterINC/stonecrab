@@ -574,6 +574,30 @@ fn cyclic_request(period: Duration, queue: QueuePolicy) -> SubscribeRequest {
 }
 
 #[test]
+fn opcua_event_preflight_rejects_missing_fields_and_indexed_sources_before_setup() {
+    let rig = Rig::new(|_| panic!("invalid sources must not create a subscription"));
+    for address in ["ns=2;s=source", "ns=2;s=source[1..2]|Severity=1"] {
+        let request = SubscribeRequest::builder(
+            *rig.config.limits(),
+            SubscriptionKind::Event,
+            QueuePolicy::Backpressure,
+        )
+        .tag(Tag::new(
+            TagId::new("alarm").unwrap(),
+            Arc::new(OpcuaAddress::parse(address).unwrap()),
+        ))
+        .build()
+        .unwrap();
+        assert_eq!(
+            rig.start(request).unwrap_err().kind(),
+            ErrorKind::InvalidConfig
+        );
+    }
+    assert!(rig.session.pump.lock().routes.is_empty());
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn opcua_cyclic_overflow_and_queue_budget_mismatch_fail_before_io() {
     let mut rig = Rig::new(|_| panic!("admission must be local"));
     let invalid = cyclic_request(Duration::MAX, QueuePolicy::Backpressure);
@@ -721,6 +745,29 @@ fn opcua_cyclic_emission_survives_a_failing_consumer() {
     );
     assert_eq!(after.outcome().as_ref().unwrap(), &PlcValue::U32(42));
     assert_eq!(stream.end_reason(), None);
+}
+
+#[test]
+fn opcua_cyclic_expired_publish_ends_reports_even_with_a_cached_value() {
+    let rig = cyclic_peer(|handle| {
+        if handle == 6 {
+            publish(handle)
+        } else {
+            Reaction::Silence
+        }
+    });
+    let period = Duration::from_millis(25);
+    let mut stream = rig
+        .start(cyclic_request(period, QueuePolicy::Backpressure))
+        .unwrap();
+    let first = block_on_with(&rig.clock, stream.recv()).unwrap().unwrap();
+    assert_eq!(first.outcome().as_ref().unwrap(), &PlcValue::U32(42));
+    // Ten times the revised 100 ms publishing interval elapses with the
+    // second Publish pending. No old value may mask a transport timeout.
+    rig.clock.advance(Duration::from_secs(1));
+    assert!(block_on_with(&rig.clock, stream.recv()).unwrap().is_none());
+    assert_eq!(stream.end_reason(), Some(ErrorKind::Timeout));
+    assert_eq!(rig.calls.load(Ordering::Relaxed), 4);
 }
 
 #[test]

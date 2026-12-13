@@ -357,8 +357,15 @@ preserves its quality, local receipt time and any source and server timestamps.
 
 The requested publishing interval is the shortest of the reporting period and
 all explicit sampling intervals. The server can revise its publishing interval.
-The local reporting period stays fixed. A late caller gets the latest batch
-and `loss().skipped` counts missed ticks once samples are available.
+The local reporting period stays fixed. While the Session and pending Publish
+are still valid, a late caller gets the latest batch and `loss().skipped`
+counts missed ticks once samples are available. If a Publish times out, the
+shared streams end with `Timeout`. A cached value cannot mask that failure.
+
+Allow space for one latest sample per accepted tag, one batch waiting for
+queue space and any queued items. The receive buffer limit applies to wire
+input. Samples retained across several replies can collectively exceed that
+limit. For large arrays or byte strings, limit the tag count and queue size.
 
 This example requests 250 ms sampling and reports the latest value every second.
 
