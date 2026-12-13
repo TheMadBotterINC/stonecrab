@@ -17,6 +17,7 @@ mod tests {
     use super::responder::Device;
     use std::io::Write;
     use std::sync::Arc;
+    use std::time::Duration;
     use stonecrab::opcua::{OpcuaAddress, OpcuaDriver};
     use stonecrab::testkit::{
         CaseOutcome, ContractFixture, ContractSuite, FakeClock, FakeTransportFactory,
@@ -24,8 +25,9 @@ mod tests {
     };
     use stonecrab::{
         Clock, Connection, ConnectionState, Deadline, Driver, ErrorKind, FailureCategory,
-        LossCounters, Operation, PlcValue, QueuePolicy, ReadRequest, SubscribeRequest,
-        SubscribeRequestBuilder, Subscription, SubscriptionKind, SubscriptionMode, Tag, TagId,
+        LossCounters, Operation, PlcValue, QueuePolicy, ReadRequest, SubscribeOptions,
+        SubscribeRequest, SubscribeRequestBuilder, Subscription, SubscriptionKind,
+        SubscriptionMode, Tag, TagId,
     };
 
     #[test]
@@ -183,7 +185,7 @@ mod tests {
     fn opcua_public_change_of_state_reports_refusals_and_awaits_deletion() {
         let (clock, factory, device, connection) = native_connection();
         let request = monitoring(&*connection, SubscriptionKind::ChangeOfState)
-            .deadline(Deadline::after(clock.now(), std::time::Duration::from_secs(1)).unwrap())
+            .deadline(Deadline::after(clock.now(), Duration::from_secs(1)).unwrap())
             .build()
             .unwrap();
         let mut stream = block_on_with(&clock, connection.subscribe(request)).unwrap();
@@ -207,8 +209,85 @@ mod tests {
         block_on_with(&clock, connection.close()).unwrap();
     }
 
+    fn event_request(
+        connection: &dyn Connection,
+        address: &str,
+        names: &[&str],
+    ) -> SubscribeRequest {
+        let mut options = SubscribeOptions::default();
+        for name in names {
+            options = options.with_event_field(name).unwrap();
+        }
+        SubscribeRequest::builder(
+            connection.limits(),
+            SubscriptionKind::Event,
+            QueuePolicy::Backpressure,
+        )
+        .tag_with_options(tag("alarm", address), options)
+        .build()
+        .unwrap()
+    }
+
     #[test]
-    fn opcua_public_unsupported_or_expired_subscriptions_perform_no_io() {
+    // covers: OPCUA-OP-SUBSCRIBE-EVENT, OPCUA-SUB-EVENT-MAPPING, OPCUA-DIV-EVENT-OVERWRITE
+    fn opcua_public_event_preserves_selection_order_and_each_event_in_one_publish() {
+        let names = ["SourceName", "Severity"];
+        for (address, options, expected) in [
+            ("ns=2;i=100", names.as_slice(), names),
+            (
+                "ns=2;i=100|Severity=1,SourceName=1",
+                &[][..],
+                ["Severity", "SourceName"],
+            ),
+            (
+                "ns=2;i=100|SourceName=1,Severity=1",
+                names.as_slice(),
+                names,
+            ),
+        ] {
+            let (clock, factory, device, connection) = native_connection();
+            let request = event_request(&*connection, address, options);
+            let mut stream = block_on_with(&clock, connection.subscribe(request)).unwrap();
+            assert_eq!(stream.mode(), SubscriptionMode::Native);
+            assert!(stream.refused().is_empty());
+            for severity in 1..=4 {
+                let item = block_on_with(&clock, stream.recv()).unwrap().unwrap();
+                assert_eq!(item.tag().as_str(), "alarm");
+                assert!(item.status().is_none());
+                if severity == 3 {
+                    let error = item.outcome().as_ref().unwrap_err();
+                    assert_eq!(error.kind(), ErrorKind::MalformedData);
+                    assert!(error.status().is_none());
+                    continue;
+                }
+                let PlcValue::Struct(event) = item.outcome().as_ref().unwrap() else {
+                    panic!("expected an ordered event structure")
+                };
+                let fields = event
+                    .fields()
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(fields, expected);
+                assert_eq!(event.get("Severity"), Some(&PlcValue::U16(severity)));
+                assert_eq!(
+                    event.get("SourceName"),
+                    Some(&PlcValue::String("line-a".to_owned()))
+                );
+            }
+            assert!(stream.end_reason().is_none());
+            assert_eq!(
+                block_on_with(&clock, stream.unsubscribe_and_wait()).unwrap(),
+                LossCounters::default()
+            );
+            assert_eq!(services(&factory), [461, 467, 787, 751, 826, 847]);
+            assert_eq!(device.reads(), 0);
+            block_on_with(&clock, connection.close()).unwrap();
+        }
+    }
+
+    #[test]
+    fn opcua_public_invalid_event_selections_or_expired_subscriptions_perform_no_io() {
         let (clock, factory, _, connection) = native_connection();
         let sent = || {
             factory
@@ -218,13 +297,16 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let before = sent();
-        for kind in [
-            SubscriptionKind::Event,
-            SubscriptionKind::Cyclic(std::time::Duration::from_secs(1)),
+        for request in [
+            event_request(&*connection, "ns=2;i=100", &[]),
+            event_request(
+                &*connection,
+                "ns=2;i=100|Severity=1,SourceName=1",
+                &["SourceName", "Severity"],
+            ),
         ] {
-            let request = monitoring(&*connection, kind).build().unwrap();
             let error = block_on_with(&clock, connection.subscribe(request)).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Unsupported(Operation::Subscribe));
+            assert_eq!(error.kind(), ErrorKind::InvalidConfig);
             assert_eq!(error.diagnostics().operation, Some(Operation::Subscribe));
             assert_eq!(
                 error.diagnostics().category,

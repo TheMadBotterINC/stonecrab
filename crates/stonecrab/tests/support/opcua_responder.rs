@@ -247,7 +247,7 @@ impl Device {
     ) -> impl FnMut(&[u8]) -> library::testkit::Reaction + Send + 'static + use<> {
         let device = self.clone();
         let mut sequence = 41_u32;
-        let mut monitored = None;
+        let mut monitored: Option<MonitoredItem> = None;
         move |bytes| {
             use library::{ByteOrder, codec::BoundedReader, testkit::Reaction};
             let little = ByteOrder::LittleEndian;
@@ -398,6 +398,11 @@ impl Device {
                         assert!(matches!(fault, Fault::Disconnect));
                         return Reaction::Close;
                     }
+                    // This peer sends a single notification. Cyclic re-reporting must
+                    // continue on the client's clock while a later Publish waits.
+                    if service == 826 && monitored.as_ref().is_some_and(|item| item.sent) {
+                        return Reaction::Silence;
+                    }
                     reader
                         .read_bytes(29, 29)
                         .expect("request header with short token");
@@ -411,13 +416,124 @@ impl Device {
     }
 }
 
+struct MonitoredItem {
+    node: u16,
+    handle: u32,
+    fields: Vec<String>,
+    sent: bool,
+}
+
+impl MonitoredItem {
+    fn read(reader: &mut library::codec::BoundedReader<'_>) -> Self {
+        use library::ByteOrder::LittleEndian as LE;
+        assert_eq!(reader.read_bytes(2, 2).unwrap(), [1, 2], "ns=2 numeric");
+        let node = reader.read_u16(LE).unwrap();
+        let attribute = reader.read_u32(LE).unwrap();
+        reader.read_bytes(10, 10).expect("range and encoding");
+        assert_eq!(reader.read_u32(LE).unwrap(), 2, "Reporting");
+        let handle = reader.read_u32(LE).unwrap();
+        let sampling = reader.read_f64(LE).unwrap();
+        let fields = if node == 100 {
+            assert_eq!(attribute, 12, "EventNotifier");
+            assert_eq!(sampling.to_bits(), 0_f64.to_bits());
+            event_filter(reader)
+        } else {
+            assert!(matches!(node, 42 | 65535));
+            assert_eq!(attribute, 13, "Value");
+            assert_eq!(reader.read_bytes(3, 3).unwrap(), [0; 3], "null filter");
+            Vec::new()
+        };
+        reader.read_bytes(5, 5).expect("queue and discard flag");
+        Self {
+            node,
+            handle,
+            fields,
+            sent: false,
+        }
+    }
+
+    fn notification(&self) -> (u16, Vec<u8>) {
+        if self.fields.is_empty() {
+            return (
+                811,
+                [
+                    1_i32.to_le_bytes().to_vec(),
+                    self.handle.to_le_bytes().to_vec(),
+                    int32_value(42, 0),
+                    (-1_i32).to_le_bytes().to_vec(),
+                ]
+                .concat(),
+            );
+        }
+        // Multiple events for the same client handle in one EventNotificationList.
+        // One extra field spoils just the third event.
+        let mut out = 4_i32.to_le_bytes().to_vec();
+        for severity in 1_u16..=4 {
+            out.extend(self.handle.to_le_bytes());
+            let extra = severity == 3;
+            out.extend(if extra { 3_i32 } else { 2_i32 }.to_le_bytes());
+            for field in &self.fields {
+                match field.as_str() {
+                    "Severity" => {
+                        out.push(5);
+                        out.extend(severity.to_le_bytes());
+                    }
+                    "SourceName" => {
+                        out.push(12);
+                        out.extend(string("line-a"));
+                    }
+                    _ => panic!("unexpected event field {field}"),
+                }
+            }
+            if extra {
+                out.push(0); // Null Variant
+            }
+        }
+        (916, out)
+    }
+}
+
+// Parse the peer's binary select clauses independently of the generated codec.
+fn event_filter(reader: &mut library::codec::BoundedReader<'_>) -> Vec<String> {
+    use library::ByteOrder::LittleEndian as LE;
+    assert_eq!(
+        reader.read_bytes(5, 5).unwrap(),
+        [1, 0, 0xd7, 2, 1],
+        "binary EventFilter"
+    );
+    let len = usize::try_from(reader.read_i32(LE).unwrap()).unwrap();
+    let mut filter = library::codec::BoundedReader::new(reader.read_bytes(len, 1024).unwrap());
+    assert_eq!(filter.read_i32(LE).unwrap(), 2);
+    let mut fields = Vec::new();
+    for _ in 0..2 {
+        assert_eq!(
+            filter.read_bytes(4, 4).unwrap(),
+            [1, 0, 0xf9, 7],
+            "BaseEventType"
+        );
+        assert_eq!(filter.read_i32(LE).unwrap(), 1, "single-name browse path");
+        assert_eq!(filter.read_u16(LE).unwrap(), 0, "namespace zero");
+        let width = usize::try_from(filter.read_i32(LE).unwrap()).unwrap();
+        fields.push(
+            std::str::from_utf8(filter.read_bytes(width, 128).unwrap())
+                .unwrap()
+                .to_owned(),
+        );
+        assert_eq!(filter.read_u32(LE).unwrap(), 13, "Value");
+        assert_eq!(filter.read_i32(LE).unwrap(), -1, "null range");
+    }
+    assert_eq!(filter.read_i32(LE).unwrap(), 0, "empty where clause");
+    filter.expect_eof().unwrap();
+    fields
+}
+
 // One subscription per session for the public contract. Use the client's
 // actual handle for the accepted item, even when a refused node precedes it.
 fn subscription_response(
     request: u32,
     service: u16,
     reader: &mut library::codec::BoundedReader<'_>,
-    monitored: &mut Option<u32>,
+    monitored: &mut Option<MonitoredItem>,
 ) -> Vec<u8> {
     use library::ByteOrder::LittleEndian as LE;
     const ID: u32 = 9;
@@ -438,24 +554,17 @@ fn subscription_response(
         751 => {
             assert_eq!(reader.read_u32(LE).unwrap(), ID);
             assert_eq!(reader.read_u32(LE).unwrap(), 2, "both timestamps");
-            assert_eq!(reader.read_i32(LE).unwrap(), 2, "two monitored items");
-            body.extend(2_i32.to_le_bytes());
-            for node in [65535_u16, 42] {
-                assert_eq!(reader.read_bytes(2, 2).unwrap(), [1, 2], "ns=2 numeric");
-                assert_eq!(reader.read_u16(LE).unwrap(), node);
-                reader
-                    .read_bytes(14, 14)
-                    .expect("attribute, range, encoding");
-                assert_eq!(reader.read_u32(LE).unwrap(), 2, "Reporting");
-                let handle = reader.read_u32(LE).unwrap();
-                reader
-                    .read_bytes(16, 16)
-                    .expect("sampling, filter and queue");
-                if node == 42 {
-                    *monitored = Some(handle);
-                    body.extend(0_u32.to_le_bytes());
-                } else {
+            let count = reader.read_i32(LE).unwrap();
+            assert!(matches!(count, 1 | 2));
+            body.extend(count.to_le_bytes());
+            for _ in 0..count {
+                let item = MonitoredItem::read(reader);
+                let node = item.node;
+                if node == 65535 {
                     body.extend(0x8034_0000_u32.to_le_bytes());
+                } else {
+                    assert!(monitored.replace(item).is_none());
+                    body.extend(0_u32.to_le_bytes());
                 }
                 body.extend(u32::from(node).to_le_bytes());
                 body.extend(50_f64.to_le_bytes());
@@ -466,20 +575,17 @@ fn subscription_response(
             body.extend((-1_i32).to_le_bytes());
         }
         826 => {
-            let handle = monitored.expect("active monitored item");
-            let notification = [
-                1_i32.to_le_bytes().to_vec(),
-                handle.to_le_bytes().to_vec(),
-                int32_value(42, 0),
-                (-1_i32).to_le_bytes().to_vec(),
-            ]
-            .concat();
+            let item = monitored.as_mut().expect("active monitored item");
+            item.sent = true;
+            let (encoding, notification) = item.notification();
             body.extend(ID.to_le_bytes());
             body.extend([0; 5]); // no available sequences, no more notifications
             body.extend(1_u32.to_le_bytes());
             body.extend(12_i64.to_le_bytes());
             body.extend(1_i32.to_le_bytes());
-            body.extend([1, 0, 0x2b, 3, 1]); // DataChangeNotification
+            body.extend([1, 0]);
+            body.extend(encoding.to_le_bytes());
+            body.push(1);
             body.extend(i32::try_from(notification.len()).unwrap().to_le_bytes());
             body.extend(notification);
             body.extend(0_i32.to_le_bytes());
