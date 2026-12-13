@@ -938,15 +938,7 @@ mod tests {
                 .await;
                 producer.end();
                 // Yield on cancellation. Only the next receiver can start a new operation.
-                let mut resume = false;
-                std::future::poll_fn(|_| {
-                    if std::mem::replace(&mut resume, true) {
-                        Poll::Ready(())
-                    } else {
-                        Poll::Pending
-                    }
-                })
-                .await;
+                crate::future::yield_now().await;
                 sender.send(event("fresh", 2)).await.unwrap();
                 sender.end(ErrorKind::Disconnected);
             }),
@@ -958,7 +950,7 @@ mod tests {
         assert!(gate.reading.load(Ordering::Relaxed));
         drop(receive);
         assert!(!gate.reading.load(Ordering::Relaxed));
-        assert!(queued(&sub).is_empty());
+        assert_eq!(queued(&sub), Vec::new());
         assert_eq!(sub.end_reason(), None);
         assert_eq!(received(&mut sub), Poll::Ready(Some(entry("fresh", 2))));
         assert_eq!(received(&mut sub), Poll::Ready(None));

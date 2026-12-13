@@ -241,23 +241,6 @@ struct Producer<L> {
     read: ReadPath<L>,
 }
 
-/// Return `Pending` once, waking the task, so that whoever polls gets control back. Only
-/// for a poller that ran a whole tick without ever giving it back; a `Pending` that waits
-/// on nothing would also make the testkit's executor jump the fake clock ahead.
-async fn yield_now() {
-    let mut yielded = false;
-    poll_fn(|cx| {
-        if yielded {
-            Poll::Ready(())
-        } else {
-            yielded = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        }
-    })
-    .await;
-}
-
 impl<L: Send + Sync> Producer<L> {
     /// Sample at every tick until the connection ends.
     ///
@@ -326,7 +309,7 @@ impl<L: Send + Sync> Producer<L> {
             };
             due = next;
             if !self.suspended.swap(false, Ordering::Relaxed) {
-                yield_now().await;
+                crate::future::yield_now().await;
             }
         }
         Ok(())
