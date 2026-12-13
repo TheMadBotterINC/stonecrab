@@ -1013,8 +1013,13 @@ handshake validation failures are terminal too.
 
 The first-party public contract and injected transport/clock tests cover reconnect,
 precise backoff/attempt limits and reset, caller interruptions, pending/queued requests,
-ambiguous writes, close and state-notification races. Secure tests cover every modern
-policy in both modes and fresh session/cache/key preparation. This is simulator-tested
-reconnect evidence; the existing 20 native OPC UA tests remain regression coverage.
-Real network fault recovery is S121. The client opens a fresh session without
-reactivation, subscription transfer or automatic re-creation. See ADR-0048.
+ambiguous writes, close and state-notification races. Simulated secure tests cover
+every modern policy in both modes and fresh session, cache and key preparation.
+
+The S121 open62541 tests use anonymous None sessions behind Toxiproxy. They
+exercise TCP resets, lost and delayed replies, fragmentation, a mid-chunk
+disconnect and server restarts. A separate client confirms that an ambiguous
+write took effect before restart and was never replayed on reconnect.
+When a native stream ends with `Disconnected`, issue a new subscribe request.
+The client opens a fresh session without reactivation, subscription transfer
+or automatic re-creation. See ADR-0048 and `mise run interop-opcua-toxi`.

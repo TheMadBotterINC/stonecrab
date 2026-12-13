@@ -5,6 +5,12 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Fixed** an OPC UA write stack overflow on Windows in the 128 KiB
+  regression test. The subscription pump now polls a pinned write operation.
+- **Test evidence (S121)** Eight [transport fault tests](interop/opcua-toxi/README.md)
+  exercise OPC UA recovery against open62541 through Toxiproxy. They
+  verify subscription termination, partial response cleanup and the
+  absence of write replay after a lost reply and restart.
 - **Added (S120)** OPC UA writes of scalar `PlcValue::Struct` values on
   read-write connections. The driver resolves the binary layout from
   metadata without reading the current value. It checks field names and
