@@ -495,16 +495,16 @@ fn native_read(connection: &dyn Connection) -> ReadRequest {
 #[tokio::test]
 #[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_renewal_survives_three_short_lifetimes_under_sign_encrypt() {
-    let (lifetime, run_ms) = match Peer::selected() {
-        Peer::Open62541 => (1500, 4800),
-        Peer::Asyncua => (5000, 16_000),
+    let (lifetime, session, run_ms) = match Peer::selected() {
+        Peer::Open62541 => (1500, 120_000, 4800),
+        Peer::Asyncua => (5000, 1000, 16_000),
     };
     for policy in [
         "Basic256Sha256",
         "Aes128_Sha256_RsaOaep",
         "Aes256_Sha256_RsaPss",
     ] {
-        let (_application, uri) = native_uri(policy, lifetime, 120_000);
+        let (_application, uri) = native_uri(policy, lifetime, session);
         let factory = Arc::new(NativeFactory::default());
         let clock = Arc::new(crate::transport::SystemClock::default());
         let driver = OpcuaDriver::new()
@@ -552,11 +552,13 @@ async fn opcua_interop_renewal_survives_three_short_lifetimes_under_sign_encrypt
 #[tokio::test]
 #[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_none_channel_renews_its_token_on_the_same_socket() {
-    let (lifetime, interval) = match Peer::selected() {
-        Peer::Open62541 => (1000, 800),
-        Peer::Asyncua => (5000, 1100),
+    let (lifetime, session, interval) = match Peer::selected() {
+        Peer::Open62541 => (1000, 120_000, 800),
+        // asyncua revises the requested one-second session to five seconds.
+        // Waiting longer than the request catches a client ignoring the revision.
+        Peer::Asyncua => (5000, 1000, 1100),
     };
-    let (_application, uri) = native_uri("NONE", lifetime, 120_000);
+    let (_application, uri) = native_uri("NONE", lifetime, session);
     let factory = Arc::new(NativeFactory::default());
     let clock = Arc::new(crate::transport::SystemClock::default());
     let driver = OpcuaDriver::new()

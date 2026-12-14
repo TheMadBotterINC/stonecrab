@@ -19,6 +19,17 @@ PKI = Path(os.environ.get("OPCUA_PKI_DIR", "/pki"))
 
 
 class PeerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_timeout_floor_is_five_seconds(self):
+        server, _ = await configure(PKI, 4845)
+        for requested, revised in [(1000, 5000), (120000, 120000)]:
+            session = server.iserver.create_session("timeout", external=True)
+            try:
+                params = ua.CreateSessionParameters(RequestedSessionTimeout=requested)
+                result = await session.create_session(params)
+                self.assertEqual(result.RevisedSessionTimeout, revised)
+            finally:
+                await session.close_session()
+
     async def test_application_trust_is_separate_from_user_certificates(self):
         server, _ = await configure(PKI, 4845)
         validator = server.iserver.certificate_validator
