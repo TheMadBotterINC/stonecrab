@@ -67,6 +67,17 @@ constrained target; then pick the features you need. The crate README,
 
 ## Capability matrix
 
+With the `opcua` feature, `Driver::capabilities()` and
+`Connection::capabilities()` report the same operations.
+
+| Driver | Read | Write | Subscribe | Browse | Ping | Discover |
+| --- | --- | --- | --- | --- | --- | --- |
+| OPC UA | yes | yes | Native | yes | no | no |
+
+OPC UA connections default to read-only. Set `access=read-write` to allow
+writes. The `discovery` option controls endpoint selection during secure
+connection setup. It cannot locate devices on the network.
+
 OPC UA supports bounded hierarchical browsing, variable types, access flags and
 subtree filtering ([ADR-0051](docs/adr/0051-opcua-typed-browse.md)). Modbus and
 the simulator retain the unsupported default for browse.
@@ -92,7 +103,7 @@ Support levels use only the labels of the project's hardware-evidence policy
 ([`docs/SPEC.md`](docs/SPEC.md)): `build-tested`, `simulator-tested`,
 `interoperability-tested` and `hardware-verified`, plus `planned` and `not supported`.
 `interoperability-tested` means a run against an independent implementation (here
-open62541 v1.5.9 locally for OPC UA, pymodbus 3.8.6 in the `interop` CI job,
+open62541 v1.5.9 and asyncua 2.1.0 for OPC UA, pymodbus 3.8.6 in the `interop` CI job,
 and libmodbus 3.1.11 in `interop-libmodbus` for
 the rows that say so; the `interop-toxiproxy` job adds fault injection against both and
 changes no level). Nothing is `hardware-verified`.

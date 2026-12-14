@@ -810,6 +810,10 @@ impl std::fmt::Debug for OpcuaConnection {
     }
 }
 
+/// Both the driver and every session report protocol support. Access policy
+/// and the server's permissions still apply to individual writes.
+///
+/// # Compatibility: docs/parity/opcua.md#OPCUA-CAPS
 pub(super) fn capabilities() -> Capabilities {
     Capabilities {
         read: true,

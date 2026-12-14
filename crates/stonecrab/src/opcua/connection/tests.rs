@@ -213,6 +213,51 @@ fn body(bytes: &[u8]) -> Service {
 }
 
 #[test]
+fn opcua_the_driver_capabilities_equal_the_connection_capabilities() {
+    let rig = Rig::new();
+    let driver = rig.driver.capabilities();
+    let connection = rig.connect();
+    assert_eq!(connection.capabilities(), driver);
+    assert!(driver.read && driver.write && driver.browse);
+    assert_eq!(driver.subscribe, crate::SubscriptionMode::Native);
+    assert!(!driver.ping && !driver.discover);
+    block_on_with(&rig.clock, connection.close()).unwrap();
+}
+
+#[test]
+fn opcua_an_unsupported_discover_performs_no_io() {
+    // Device discovery has only a capability query. GetEndpoints is part of
+    // secure connection setup and must never run as a side effect of that query.
+    let rig = Rig::new();
+    assert!(!rig.driver.capabilities().supports(Operation::Discover));
+    assert_eq!(rig.factory.opens().len(), 0);
+    let connection = rig.connect();
+    let before = rig.frames();
+    let now = rig.clock.now();
+    assert!(!connection.capabilities().supports(Operation::Discover));
+    assert_eq!(rig.factory.opens().len(), 1);
+    assert_eq!(rig.frames(), before);
+    assert_eq!(rig.clock.now(), now);
+    assert_eq!(connection.state(), ConnectionState::Connected);
+    block_on_with(&rig.clock, connection.close()).unwrap();
+}
+
+#[test]
+fn opcua_an_unsupported_ping_performs_no_io_and_changes_no_state() {
+    let rig = Rig::new();
+    let connection = rig.connect();
+    let before = rig.frames();
+    let now = rig.clock.now();
+    let error = block_on_with(&rig.clock, connection.ping()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported(Operation::Ping));
+    assert_eq!(rig.factory.opens().len(), 1);
+    assert_eq!(rig.frames(), before);
+    assert_eq!(rig.clock.now(), now);
+    assert_eq!(connection.state(), ConnectionState::Connected);
+    block_on_with(&rig.clock, connection.close()).unwrap();
+}
+
+#[test]
 fn opcua_read_batches_all_tags_into_one_request_and_keeps_request_order() {
     let rig = Rig::new();
     let connection = rig.connect();
