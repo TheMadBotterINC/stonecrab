@@ -8,6 +8,26 @@ its own commit; the slice log below records what each one landed.
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
 
+## Second OPC UA peer (S122, 2026-12-13)
+
+Run the [asyncua suite](interop/asyncua/README.md) with
+`mise run interop-opcua-asyncua`. All 12 client cases also passed
+within the 28-test open62541 run. They cover sessions, identity and
+certificate checks, renewal, reads, Int32 writes, browse and native
+change of state. The [verification record](docs/evidence/opcua-s122.md)
+distinguishes the five-second Session floor from token renewal.
+The test opts in to asyncua's plain username token only inside an
+encrypted channel. The driver retains its existing defaults.
+
+[ADR-0058](docs/adr/0058-opcua-second-peer.md) records E20. The ten
+Python checks cover every statement and branch of the two peer modules.
+The Rust gate covers all 13,987 handwritten OPC UA lines. The package
+still matches all 285 reviewed paths. Hardware remains unverified.
+
+Next is S123, the M3 exit review of capabilities, service parity, both
+peer contracts, cross-build size and remaining compatibility claims.
+Any release needs separate approval.
+
 ## OPC UA transport recovery (S121, 2026-12-13)
 
 Run [the eight fault cases](interop/opcua-toxi/README.md) with
@@ -24,8 +44,9 @@ The peer used anonymous None sessions. Hardware and protected transport
 recovery remain unverified. Both Windows toolchains passed the existing
 128 KiB deep-write test after the stack fix in `a4789e0`.
 
-Next is S122, running the shared OPC UA cases against a second independent
-server using asyncua.
+The [S121 rerun](https://github.com/TheMadBotterINC/stonecrab/actions/runs/49191896026)
+passed after `d63fff3` corrected the URI fuzz check for the existing
+`subscription-queue-size` option and retained the failing input.
 
 ## Custom OPC UA structure writes (S120, 2026-12-13)
 
@@ -1787,8 +1808,8 @@ recommended (option 1), and approved pushing the S82 spike branch. The full opti
 - **E19** the caller's operations drive Publish and renewal (no spawned task); after a
   transport loss a native subscription ends with a typed `Disconnected` and the caller
   re-subscribes. The maintainer accepts this as SPEC's "subscription recovery".
-- **E20** python asyncua 2.1.0 is the second independent peer, pip-pinned with hashes in its
-  own process and never vendored.
+- **E20** [Python asyncua 2.1.0](interop/asyncua/DEPENDENCIES.md) runs
+  in its own process with hash-pinned dependencies under S122.
 - **E21** a secure connect requires `server-certificate-file`, as upstream; the two-phase
   discovery flow is a later extension.
 - **E22** the port is required (no 4840 default), the URI keys `username` and `password` are
@@ -1799,7 +1820,8 @@ recommended (option 1), and approved pushing the S82 spike branch. The full opti
 
 ADR-0034 is Accepted. This records the existing 2026-10-30 approvals, rather than
 requesting a new choice. E15 is implemented in S101 and ADR-0035 is accepted. E16 client-key
-and trust-store acceptance is recorded in S103/S104 (deprecated policies S107); E20 remains S122.
+and trust-store acceptance is recorded in S103/S104 (deprecated policies S107).
+S122 implements E20.
 Current runtime operations include S100 staged writes; S101/S102 provide private crypto
 building blocks, S103 supplies client key material and S104 prepares private server trust.
 Operational secure policies remain planned.
