@@ -82,6 +82,9 @@ class PeerTests(unittest.IsolatedAsyncioTestCase):
         await server._setup_server_nodes()
         endpoints = await server.iserver.get_endpoints()
         self.assertEqual([e.SecurityMode for e in endpoints], [ua.MessageSecurityMode.None_])
+        self.assertEqual(
+            [t.TokenType for t in endpoints[0].UserIdentityTokens], [ua.UserTokenType.Anonymous]
+        )
         limits = server.limits
         self.assertEqual((limits.max_recv_buffer, limits.max_send_buffer), (8192, 8192))
         self.assertEqual((limits.max_chunk_count, limits.max_message_size), (4, 24576))

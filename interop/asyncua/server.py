@@ -12,7 +12,7 @@ from asyncua.crypto.truststore import TrustStore
 from asyncua.crypto.validator import CertificateValidator, CertificateValidatorOptions
 from asyncua.server.user_managers import CertificateUserManager
 
-from nodes import populate
+from nodes import initialize, populate
 
 
 APPLICATION_URI = "urn:stonecrab:interop:open62541"
@@ -68,7 +68,7 @@ async def configure(pki, port, *, trust="pki", small_chunks=False, only_none=Fal
         store,
     )
     server = Server(user_manager=users)
-    await server.init()
+    await initialize(server)
     await server.set_application_uri(APPLICATION_URI)
     server.set_server_name("Stonecrab asyncua peer")
     server.set_endpoint(f"opc.tcp://127.0.0.1:{port}")
@@ -81,9 +81,10 @@ async def configure(pki, port, *, trust="pki", small_chunks=False, only_none=Fal
     await server.load_private_key(pki / "server.key.pem")
     server.set_certificate_validator(validator.validate)
     server.set_security_policy(POLICIES[:1] if only_none else POLICIES)
-    server.set_identity_tokens(
-        [ua.AnonymousIdentityToken, ua.UserNameIdentityToken, ua.X509IdentityToken]
-    )
+    tokens = [ua.AnonymousIdentityToken]
+    if not only_none:
+        tokens.extend([ua.UserNameIdentityToken, ua.X509IdentityToken])
+    server.set_identity_tokens(tokens)
     if small_chunks:
         server.limits.max_recv_buffer = server.limits.max_send_buffer = 8192
         server.limits.max_chunk_count = 4

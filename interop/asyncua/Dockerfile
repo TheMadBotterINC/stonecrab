@@ -17,6 +17,10 @@ COPY interop/asyncua/requirements.txt .
 RUN python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r requirements.txt \
     && python -m pip check
 
+# Load the immutable standard namespace once, before any peer data or
+# credentials exist. Each test still creates its own server and S81 nodes.
+RUN python -c 'import asyncio, pathlib, asyncua; asyncio.run(asyncua.Server().init(pathlib.Path("/opt/stonecrab-asyncua")))'
+
 # Use the base image's OpenSSL CLI and the same disposable certificates as open62541.
 COPY interop/open62541/pki.sh /usr/local/bin/
 RUN openssl version && install -d -m 0700 -o 10001 -g 10001 /pki

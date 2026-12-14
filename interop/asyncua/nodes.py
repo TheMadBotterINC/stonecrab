@@ -5,11 +5,18 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from math import e
+from pathlib import Path
 from uuid import UUID
 
 from asyncua import ua
 from asyncua.common.manage_nodes import create_data_type, create_encoding
 from asyncua.common.structures104 import new_struct_field
+
+
+async def initialize(server):
+    """Use the read-only standard namespace when running inside the image."""
+    cache = Path("/opt/stonecrab-asyncua")
+    await server.init(cache if cache.is_file() else None)
 
 
 @dataclass

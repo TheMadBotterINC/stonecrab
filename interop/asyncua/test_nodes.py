@@ -8,7 +8,7 @@ from asyncua import Server, ua
 from asyncua.common.utils import Buffer
 from asyncua.ua import ua_binary
 
-from nodes import Reading, populate
+from nodes import Reading, initialize, populate
 
 
 def roundtrip(variant):
@@ -18,7 +18,7 @@ def roundtrip(variant):
 class NamespaceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.server = Server()
-        await self.server.init()
+        await initialize(self.server)
         await self.server.set_application_uri("urn:stonecrab:interop:open62541")
         self.tick = await populate(self.server)
         self.root = self.node("Interop")
