@@ -78,3 +78,41 @@ impl Application {
         )
     }
 }
+
+#[tokio::test]
+#[ignore = "requires the open62541 or asyncua interop harness"]
+async fn opcua_interop_rejects_an_untrusted_application_certificate() {
+    use super::OpcuaDriver;
+    use super::codec::StatusCode;
+    use super::service::service_status;
+    use crate::{Driver, ErrorKind};
+
+    let peer = Peer::selected();
+    let driver = OpcuaDriver::new();
+    let config = |application: &Application| {
+        driver
+            .parse_config(&application.uri("Basic256Sha256", "SIGN_ENCRYPT", false))
+            .unwrap()
+    };
+    // Keep the server pin, security mode and anonymous user fixed.
+    let trusted = peer.application("client");
+    let connection = driver.connect(config(&trusted)).await.unwrap();
+    connection.close().await.unwrap();
+
+    let untrusted = peer.application("untrusted");
+    let error = driver
+        .connect(config(&untrusted))
+        .await
+        .err()
+        .expect("untrusted application must be refused");
+    assert_eq!(error.kind(), ErrorKind::DeviceException, "{error}");
+    let expected = match peer {
+        Peer::Asyncua => 0x801A_0000, // BadCertificateUntrusted at CreateSession
+        Peer::Open62541 => 0x8013_0000, // BadSecurityChecksFailed at OpenSecureChannel
+    };
+    assert_eq!(
+        service_status(&error),
+        Some(StatusCode(expected)),
+        "{error}"
+    );
+}
