@@ -1,4 +1,4 @@
-//! Public Driver/Connection contract against the first-party OPC UA wire responder.
+//! Public Driver/Connection contract against the scripted responder and two independent peers.
 #![cfg(all(feature = "opcua", feature = "testkit"))]
 #![forbid(unsafe_code)]
 
@@ -29,6 +29,82 @@ mod tests {
         SubscribeRequest, SubscribeRequestBuilder, Subscription, SubscriptionKind,
         SubscriptionMode, Tag, TagId,
     };
+
+    const INAPPLICABLE: [&str; 11] = [
+        "an unsupported write performs no I/O",
+        "a supported ping answers and changes no state",
+        "a ping to a silent device yields Timeout",
+        "an unsupported subscribe performs no I/O and changes no state",
+        "a cyclic subscription delivers one event per tick and discloses its interval",
+        "a change-of-state subscription delivers a first value and then only changes",
+        "a polling driver refuses an event subscription with no I/O",
+        "unsubscribing stops the polling reads",
+        "closing the connection ends its subscriptions after the queued events",
+        "a stalled polling read skips the ticks that came due and never bursts",
+        "an unsupported browse performs no I/O and changes no state",
+    ];
+
+    // The real peers have no hooks to inject these failures on the next operation.
+    // Each of these must run against the scripted responder below.
+    const SCRIPTED_ONLY: [&str; 8] = [
+        "an absent deadline uses the connection timeout",
+        "a disconnect during a read yields Disconnected",
+        "a timeout carries diagnostics naming operation, state and category",
+        "a disconnect carries diagnostics naming operation, state and category",
+        "a device exception carries diagnostics naming operation, state and category",
+        "read retry stops after the configured maximum attempts",
+        "read retry skips non-retryable kinds",
+        "an unknown write outcome is never replayed",
+    ];
+
+    #[tokio::test]
+    #[ignore = "needs a disposable peer from mise run interop-opcua-contract"]
+    // covers: OPCUA-QUIRK-TEST-SERVER, OPCUA-CAPS, OPCUA-OP-PING
+    async fn opcua_interop_contract_suite_passes_against_the_independent_server() {
+        use stonecrab::testkit::CountingFactory;
+        use stonecrab::transport::{SystemClock, TcpFactory};
+
+        let port = std::env::var("STONECRAB_OPCUA_CONTRACT_PORT")
+            .expect("use mise run interop-opcua-contract")
+            .parse::<u16>()
+            .unwrap();
+        let uri = format!("opcua://127.0.0.1:{port}?security-policy=NONE&access=read-write");
+        let counts = CountingFactory::new(Arc::new(TcpFactory::default()));
+        let driver = OpcuaDriver::new().with_transport_factory(Arc::new(counts.clone()));
+        let io = counts.clone();
+        let frames = counts.clone();
+        let fixture = ContractFixture::new(
+            Arc::new(SystemClock::default()),
+            "ns=1;s=counter;UDINT",
+            "ns=1;s=missing;UDINT",
+            Arc::new(FixtureAddress::new("elsewhere", None)),
+            move || io.io(),
+            move || u32::try_from(frames.frames()).unwrap_or(u32::MAX),
+        )
+        .with_browsable("ns=1;s=Interop")
+        .with_writable("ns=1;s=writable/Int32;DINT", PlcValue::I32(123))
+        .with_device_time();
+        let report = ContractSuite::run(&driver, &uri, &fixture).await.unwrap();
+        writeln!(
+            std::io::stdout().lock(),
+            "{uri} opened {} sockets and sent {} frames ({} bytes)\n{report}",
+            counts.opens(),
+            counts.frames(),
+            counts.bytes()
+        )
+        .unwrap();
+        assert!(counts.opens() > 0 && counts.frames() > 0 && counts.bytes() > 0);
+        assert!(report.is_green(), "{report}");
+        assert_eq!(report.cases.len(), ContractSuite::cases().len());
+        assert_eq!(report.passed(), 16, "{report}");
+        assert_eq!(report.skipped(), INAPPLICABLE.len() + SCRIPTED_ONLY.len());
+        for name in INAPPLICABLE.into_iter().chain(SCRIPTED_ONLY) {
+            assert!(
+                matches!(report.outcome(name), Some(CaseOutcome::Skipped(reason)) if !reason.is_empty()),
+                "{name}: {report}"
+            );
+        }
+    }
 
     #[test]
     fn opcua_public_connection_contract_suite_is_green() {
@@ -90,22 +166,10 @@ mod tests {
             }
         }
         assert_eq!(report.passed(), 24, "{report}");
-        let expected = [
-            "an unsupported write performs no I/O",
-            "a supported ping answers and changes no state",
-            "a ping to a silent device yields Timeout",
-            "an unsupported subscribe performs no I/O and changes no state",
-            "a cyclic subscription delivers one event per tick and discloses its interval",
-            "a change-of-state subscription delivers a first value and then only changes",
-            "a polling driver refuses an event subscription with no I/O",
-            "unsubscribing stops the polling reads",
-            "closing the connection ends its subscriptions after the queued events",
-            "a stalled polling read skips the ticks that came due and never bursts",
-            "an unsupported browse performs no I/O and changes no state",
-        ];
+
         assert_eq!(
             skipped.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-            expected,
+            INAPPLICABLE,
             "{report}"
         );
         assert_eq!(
