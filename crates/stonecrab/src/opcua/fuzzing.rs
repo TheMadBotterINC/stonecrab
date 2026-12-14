@@ -62,6 +62,8 @@ pub struct Parsed {
     pub browse_max_total_nodes: u32,
     /// Traversal depth ceiling; zero leaves deadline/cancellation and node bounds.
     pub browse_max_depth: u32,
+    /// Default server queue size for monitored items, including a request of zero.
+    pub subscription_queue_size: u32,
 }
 
 /// Parse an `opcua` connection string as the driver does and report what was attached.
@@ -89,6 +91,7 @@ pub fn parse_config(uri: &str) -> Result<Parsed> {
     let browse_max_references_per_node = options.browse_max_references_per_node;
     let browse_max_total_nodes = options.browse_max_total_nodes;
     let browse_max_depth = options.browse_max_depth;
+    let subscription_queue_size = options.subscription_queue_size;
     Ok(Parsed {
         config,
         endpoint_url,
@@ -101,6 +104,7 @@ pub fn parse_config(uri: &str) -> Result<Parsed> {
         browse_max_references_per_node,
         browse_max_total_nodes,
         browse_max_depth,
+        subscription_queue_size,
     })
 }
 
