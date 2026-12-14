@@ -1475,8 +1475,21 @@ async fn opcua_interop_protected_user_name_and_x509_sessions_use_each_policy_in_
                     crate::Credentials::new("stonecrab", password.trim()),
                     crate::Credentials::x509(pki.join("user.cert.der"), pki.join("user.key.pem")),
                 ] {
+                    let token_uri = peer.token_uri(&uri, &credentials);
+                    if token_uri != uri {
+                        let refusal = registry
+                            .connect_with(
+                                &uri,
+                                crate::Credentials::new("stonecrab", password.trim()),
+                            )
+                            .await
+                            .err()
+                            .expect("a plain username token requires explicit consent");
+                        assert_eq!(refusal.kind(), ErrorKind::Authentication);
+                        assert!(crate::opcua::service::service_status(&refusal).is_none());
+                    }
                     let connection = registry
-                        .connect_with(&uri, credentials)
+                        .connect_with(&token_uri, credentials)
                         .await
                         .unwrap_or_else(|error| {
                             panic!("{policy} {mode} discovery={discovery}: {error:?}")
@@ -1491,7 +1504,8 @@ async fn opcua_interop_protected_user_name_and_x509_sessions_use_each_policy_in_
 #[tokio::test]
 #[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_user_certificate() {
-    let application = Peer::selected().application("client");
+    let peer = Peer::selected();
+    let application = peer.application("client");
     let pki = &application.pki;
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(OpcuaDriver::new())).unwrap();
@@ -1508,8 +1522,9 @@ async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_
                 pki.join("untrusted.key.pem"),
             ),
         ] {
+            let token_uri = peer.token_uri(&uri, &credentials);
             let error = registry
-                .connect_with(&uri, credentials)
+                .connect_with(&token_uri, credentials)
                 .await
                 .err()
                 .unwrap();
@@ -1519,6 +1534,10 @@ async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_
                 "{policy}: {error:?}"
             );
             assert!(!format!("{error:?}").contains("sentinel"));
+            assert!(
+                crate::opcua::service::service_status(&error).is_some(),
+                "the peer must reject the token"
+            );
         }
     }
 }

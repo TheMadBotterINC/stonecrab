@@ -41,6 +41,22 @@ impl Peer {
         std::fs::read_to_string(path).expect("read the temporary user password")
     }
 
+    // Stock asyncua advertises a None username token policy inside an
+    // encrypted channel. Keep the explicit opt-in local to that one case.
+    pub(super) fn token_uri(self, uri: &str, credentials: &crate::Credentials) -> String {
+        if self == Self::Asyncua
+            && uri.contains("&message-security=SIGN_ENCRYPT&")
+            && matches!(
+                credentials.identity(),
+                crate::CredentialIdentity::UserNamePassword
+            )
+        {
+            format!("{uri}&allow-insecure-credentials=true")
+        } else {
+            uri.to_owned()
+        }
+    }
+
     pub(super) fn application(self, name: &str) -> Application {
         let mut base = self.uri();
         if let Some(query) = base.find('?') {
