@@ -48,8 +48,8 @@ PORT="${INTEROP_OPEN62541_PORT:-4840}"
 HOST="127.0.0.1"
 EVIDENCE="${INTEROP_EVIDENCE_DIR:-$ROOT/target/interop-evidence}/open62541"
 PKI_OUT="${INTEROP_PKI_DIR:-$ROOT/target/interop-pki/open62541}"
-FILTER='binary(stonecrab) & test(/^opcua::((channel|session|connection|lane|endpoint)::tests|lifecycle_tests)::opcua_interop_/)'
-EXPECTED_TESTS=27
+FILTER='binary(stonecrab) & test(/^opcua::((channel|session|connection|lane|endpoint)::tests|lifecycle_tests|interop)::opcua_interop_/)'
+EXPECTED_TESTS=28
 
 die() {
   echo "interop: $*" >&2
@@ -177,6 +177,7 @@ copy_pki() {
 run_tests() {
   mkdir -p "$EVIDENCE"
   cd "$ROOT"
+  export STONECRAB_INTEROP_OPCUA_PEER=open62541
   export STONECRAB_INTEROP_OPEN62541="opcua://${HOST}:${PORT}?security-policy=NONE"
   export STONECRAB_INTEROP_OPEN62541_PASSWORD_FILE="$PKI_OUT/user-password"
   export STONECRAB_INTEROP_OPEN62541_PKI_DIR="$PKI_OUT"
@@ -189,7 +190,7 @@ run_tests() {
   cargo nextest list --locked -p stonecrab --all-features --color never \
     --run-ignored ignored-only -E "$FILTER" --message-format oneline \
     > "$EVIDENCE/selected-tests.txt" || return 1
-  listed="$(grep -Ec 'opcua::((channel|session|connection|lane|endpoint)::tests|lifecycle_tests)::opcua_interop_' \
+  listed="$(grep -Ec 'opcua::((channel|session|connection|lane|endpoint)::tests|lifecycle_tests|interop)::opcua_interop_' \
     "$EVIDENCE/selected-tests.txt" || true)"
   [ "$listed" = "$EXPECTED_TESTS" ] ||
     die "expected $EXPECTED_TESTS Stonecrab interop tests, the filter selects $listed"
