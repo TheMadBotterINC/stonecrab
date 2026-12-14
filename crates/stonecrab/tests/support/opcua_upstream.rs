@@ -632,7 +632,7 @@ fn round_trip(
 
 // ParserSerializerTestsuite.xml has the same Int32 value in two timestamped samples.
 fn assert_upstream_data_change(value: &ExtensionObject, source: i64, server: i64) {
-    use crate::opcua::codec::{DateTime, Scalar, VariantValue};
+    use crate::opcua::codec::{DataValue, DateTime, Scalar, Variant};
 
     assert_eq!(
         value.type_id,
@@ -653,12 +653,14 @@ fn assert_upstream_data_change(value: &ExtensionObject, source: i64, server: i64
     };
     assert_eq!(item.client_handle, 1);
     assert_eq!(
-        item.value.value.as_ref().expect("variant").value,
-        VariantValue::Scalar(Scalar::Int32(32))
+        item.value,
+        DataValue {
+            value: Some(Variant::scalar(Scalar::Int32(32))),
+            source_timestamp: Some(DateTime(source)),
+            server_timestamp: Some(DateTime(server)),
+            ..DataValue::default()
+        }
     );
-    assert_eq!(item.value.status, None);
-    assert_eq!(item.value.source_timestamp, Some(DateTime(source)));
-    assert_eq!(item.value.server_timestamp, Some(DateTime(server)));
     assert!(diagnostics.is_empty(), "an empty array differs from null");
 }
 
@@ -810,6 +812,19 @@ fn opcua_upstream_publish_decodes_data_changes_event_filters_and_event_fields() 
         reader.expect_eof().expect("one complete body");
         service
     };
+    let Service::NotificationMessage {
+        sequence_number: 1,
+        publish_time: 133_680_337_430_480_000,
+        notification_data: Some(data),
+    } = decode("raw/opc-ua-notification-message", 805)
+    else {
+        panic!("expected the standalone notification message");
+    };
+    let [change] = data.as_slice() else {
+        panic!("expected one data change");
+    };
+    assert_upstream_data_change(change, 133_680_337_316_160_000, 133_680_337_406_580_000);
+
     let Service::MonitoringParameters {
         client_handle,
         filter,
@@ -856,6 +871,7 @@ fn opcua_upstream_publish_decodes_data_changes_event_filters_and_event_fields() 
 fn opcua_upstream_vectors_all_round_trip_with_one_canonical_read() {
     let loaded = load_dir(&directory()).unwrap();
     assert_eq!(loaded.len(), 23);
+    let mut canonical = Vec::new();
     for vector in loaded {
         let metadata = vector.expected.as_ref().expect("metadata");
         let bytes = round_trip(&vector.bytes, metadata, &vector.name)
@@ -868,10 +884,81 @@ fn opcua_upstream_vectors_all_round_trip_with_one_canonical_read() {
                 .expect("hex");
             assert_eq!(bytes, load_hex(expected).expect("canonical bytes"));
             assert_eq!(bytes, canonical_read(&vector.bytes));
+            assert_ne!(bytes, vector.bytes);
+            canonical.push(vector.name);
         } else {
             assert_eq!(bytes, vector.bytes, "{}", vector.name);
         }
     }
+    assert_eq!(canonical, [CANONICAL_READ]);
+}
+
+// # Compatibility: docs/parity/opcua.md#OPCUA-WIRE-SERVICES-USED
+#[test]
+fn opcua_upstream_vector_service_request_bytes_match() {
+    use crate::opcua::service::{decode_service, encode_service};
+
+    // Start with the source XML, independent of the generated codec. HEL has
+    // no service id. The raw suite supplies a second ActivateSession request.
+    let mut requests = BTreeMap::from([
+        ("driver/send-opcua-open-secure-channel-request", 446),
+        ("driver/send-create-session-request", 461),
+        ("driver/send-activate-session-request", 467),
+        (CANONICAL_READ, 631),
+        ("driver/send-write-request", 673),
+        ("raw/opc-ua-activate-session-request", 467),
+    ]);
+    for vector in corpus()
+        .into_iter()
+        .filter(|v| v.name.ends_with("-request"))
+    {
+        let name = vector.name.as_str();
+        let id = requests.remove(name).expect("one reviewed service request");
+        assert_eq!(
+            vector.expected.get("encoding_id"),
+            Some(&json!(id)),
+            "{name}"
+        );
+        if name.starts_with("raw/") {
+            // The raw body omits the FourByte encoding id for ActivateSession.
+            let mut wire = vec![1, 0, 0xD3, 0x01];
+            wire.extend(vector.bytes);
+            let request = decode_service(&wire).unwrap();
+            assert!(matches!(request, Service::ActivateSessionRequest { .. }));
+            let encoded = encode_service(id, &request, wire.len()).unwrap();
+            assert_eq!(encoded.as_ref(), wire, "{name}");
+            continue;
+        }
+
+        let mut framer = OpcuaFramer::new(65535, ResourceLimits::builder().build().unwrap());
+        let mut input = BytesMut::from(vector.bytes.as_slice());
+        let mut frame = framer.decode(&mut input).unwrap().unwrap();
+        assert!(input.is_empty(), "{name}");
+        let body = match &mut frame.body {
+            Body::Open(chunk) => {
+                assert_eq!(id, 446, "{name}");
+                &mut chunk.body
+            }
+            Body::Message(chunk) => {
+                assert_ne!(id, 446, "{name}");
+                &mut chunk.body
+            }
+            Body::Hello(_) | Body::Acknowledge(_) | Body::Error(_) | Body::Close(_) => {
+                panic!("wrong carrier for {name}")
+            }
+        };
+        let request = decode_service(body).unwrap_or_else(|error| panic!("{name}: {error}"));
+        *body = encode_service(id, &request, body.len()).unwrap();
+        let mut encoded = BytesMut::new();
+        framer.encode(&frame, &mut encoded).unwrap();
+        let expected = if name == CANONICAL_READ {
+            canonical_read(&vector.bytes)
+        } else {
+            vector.bytes
+        };
+        assert_eq!(encoded.as_ref(), expected, "{name}");
+    }
+    assert!(requests.is_empty(), "missing requests: {requests:?}");
 }
 
 // # Compatibility: docs/parity/opcua.md#OPCUA-WIRE-HELLO-ACK

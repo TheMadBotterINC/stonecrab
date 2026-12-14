@@ -578,6 +578,85 @@ fn local(id: u32) -> ExpandedNodeId {
     ExpandedNodeId::local(NodeId::numeric(0, id))
 }
 
+// # Compatibility: docs/parity/opcua.md#OPCUA-WIRE-SERVICES-USED
+#[test]
+fn opcua_the_fourteen_services_round_trip_through_the_codec() {
+    use super::service::{decode_response, decode_service, encode_service};
+    use ExtensionObjectDefinition as Service;
+
+    // The lane carries a namespace-zero FourByte encoding id followed directly
+    // by the service body. The fixtures have no ExtensionObject mask or length.
+    fn round_trip(name: &str, id: u16, response: bool) -> Service {
+        let [low, high] = id.to_le_bytes();
+        let mut wire = vec![1, 0, low, high];
+        wire.extend(fixture(name, false));
+        let service = decode_service(&wire).unwrap_or_else(|error| panic!("{name}: {error}"));
+        if response {
+            assert_eq!(decode_response(&wire, 42).unwrap(), service, "{name}");
+            assert_eq!(
+                decode_response(&wire, 43).unwrap_err().kind(),
+                crate::ErrorKind::MalformedData,
+                "{name} must reject a foreign request handle"
+            );
+        }
+        let encoded = encode_service(u32::from(id), &service, wire.len()).unwrap();
+        assert_eq!(encoded.as_ref(), wire, "{name}");
+        assert_eq!(decode_service(&encoded).unwrap(), service);
+        assert!(encode_service(u32::from(id), &service, wire.len().saturating_sub(1)).is_err());
+        wire.push(0);
+        assert!(decode_service(&wire).is_err(), "{name} trailing data");
+        service
+    }
+
+    macro_rules! exchange {
+        ($request:ident = $id:literal $(, $response:ident = $reply:literal)?) => {{
+            let Service::$request { request_header, .. } =
+                round_trip(stringify!($request), $id, false)
+            else {
+                panic!("wrong request variant for {}", $id)
+            };
+            assert_eq!(request_header.request_handle, 42);
+            $(
+                assert!(matches!(
+                    round_trip(stringify!($response), $reply, true),
+                    Service::$response { .. }
+                ));
+            )?
+            $id
+        }};
+    }
+
+    let requests: [u16; 14] = [
+        exchange!(GetEndpointsRequest = 428, GetEndpointsResponse = 431),
+        exchange!(
+            OpenSecureChannelRequest = 446,
+            OpenSecureChannelResponse = 449
+        ),
+        exchange!(CloseSecureChannelRequest = 452), // CLO is one way.
+        exchange!(CreateSessionRequest = 461, CreateSessionResponse = 464),
+        exchange!(ActivateSessionRequest = 467, ActivateSessionResponse = 470),
+        exchange!(CloseSessionRequest = 473, CloseSessionResponse = 476),
+        exchange!(BrowseRequest = 527, BrowseResponse = 530),
+        exchange!(BrowseNextRequest = 533, BrowseNextResponse = 536),
+        exchange!(ReadRequest = 631, ReadResponse = 634),
+        exchange!(WriteRequest = 673, WriteResponse = 676),
+        exchange!(
+            CreateMonitoredItemsRequest = 751,
+            CreateMonitoredItemsResponse = 754
+        ),
+        exchange!(
+            CreateSubscriptionRequest = 787,
+            CreateSubscriptionResponse = 790
+        ),
+        exchange!(PublishRequest = 826, PublishResponse = 829),
+        exchange!(
+            DeleteSubscriptionsRequest = 847,
+            DeleteSubscriptionsResponse = 850
+        ),
+    ];
+    assert_eq!(std::collections::BTreeSet::from(requests).len(), 14);
+}
+
 #[test]
 // covers: OPCUA-WIRE-SERVICES-USED
 fn opcua_every_generated_service_has_positive_and_negative_vectors() {
