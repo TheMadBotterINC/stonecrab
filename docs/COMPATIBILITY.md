@@ -1,15 +1,15 @@
 # Stonecrab compatibility matrix
 
-Status: pre-1.0, reconciled with the code of `stonecrab` 0.3.0: the alpha slices of
-[`ALPHA_PLAN.md`](ALPHA_PLAN.md) and the post-alpha slices of
-[`POST_ALPHA_PLAN.md`](POST_ALPHA_PLAN.md) through S74. Rows marked `unreleased`
-describe this checkout. The published 0.3.0 crate lacks the OPC UA driver.
+The release baseline is `stonecrab` 0.3.0, published on 2026-10-29. It covers
+[the alpha](ALPHA_PLAN.md) and the [post-alpha plan](POST_ALPHA_PLAN.md) through
+S74. Rows marked `unreleased` describe this checkout through S123. The published
+crate lacks the OPC UA driver. A release with OPC UA needs separate approval.
 
-Stonecrab is one crate (ADR-0018): this matrix describes `stonecrab` 0.3.0, published on
-2026-10-29. The Feature column of the table
-below names the Cargo feature that switches a capability on. `sim`, `modbus` and
-`sensors` are on by default; `default-features = false` leaves the core and the codec.
-The `testkit` feature is test tooling, not a capability, and carries no support level.
+Stonecrab uses one crate (ADR-0018). The Feature column names the Cargo feature
+that enables each capability. The defaults are `sim`, `modbus` and `sensors`.
+Setting `default-features = false` leaves the core and the codec. The `opcua`
+feature requires explicit selection even with `full`. The `testkit` feature
+provides test tooling and carries no support level.
 
 Upstream baseline: Apache PLC4X v1.0.0, tag object
 `32a524591841ab56d26b032914ce06918148fbb6`, commit
@@ -44,6 +44,10 @@ tests while its status in `docs/parity/` stays `implemented`; this table names t
 
 Nothing is `hardware-verified`. No physical device, adapter or PLC has been tried, and no
 hardware record exists.
+
+The OPC UA [peer results](#peers-it-was-verified-against) cover open62541
+v1.5.9 and asyncua 2.1.0. The operation tables identify which cases reached
+`interoperability-tested`. A codec vector alone supports `build-tested`.
 
 ## Protocols and operations
 
@@ -92,7 +96,8 @@ hardware record exists.
 | Object PLC Mapping (`PlcEntity`, `EntityField`, `FieldValue`, `plc_entity!`, `EntityManager`, `ConnectedEntity`) | a type maps its fields to address texts or aliases and converts each from and to `PlcValue` (`bool`, the integer types, `f32`, `f64`, `char`, `String`, `Duration`, the calendar types, `Vec<T>`, `PlcValue`); `plc_entity!` writes the struct and the mapping; `read` and `write` in one request each, `connect` and `merge` keep the entity attached, `refresh` reads only the fields whose cache duration passed on the injected clock (none set: every refresh, upstream's -1), `disconnect`; aliases `${name}`; a request timeout (default 1 s); every request on a lease from the connection cache, given back after it | none (core) | simulator-tested | `TOOL-OPM-ENTITY`, `TOOL-OPM-MANAGER`, `TOOL-OPM-CACHE`, `TOOL-OPM-TIMEOUT`, `TOOL-OPM-ALIAS`, `TOOL-OPM-OPERATIONS` in [`parity/tools.md`](parity/tools.md) | S72, ADR-0033: `core_entity_manager` (24 cases on the fake clock against the simulator, and against Modbus TCP over the fake transport for the wire) and `compile_fail` doctests of the macro; the runtime proxy (`TOOL-OPM-PROXY`) is deferred |
 | Sensor profiles | load, validate, build tags, scale and grade measurements | `sensors`, `sim` | simulator-tested | `SENSORS-*` | `sim` profiles through `profile_read` in the `examples` job |
 | Sensor profiles | the same, with the `modbus-tcp` synthetic profiles | `sensors`, `modbus` | interoperability-tested | `SENSORS-SYNTHETIC-PROFILES` | `profile_read --expect-good` in the `interop` job; green on the hosted runner for S30 (the `profiles` step, run 40548582722) |
-| EtherNet/IP, S7, other baseline drivers | everything | none yet | planned | one record per driver, listed in the matrix below | milestones M3 to M5 |
+| OPC UA (unreleased) | Read, write, browse and native subscriptions over UA TCP | `opcua` | See [OPC UA operations](#opc-ua-operations) | `OPCUA-CAPS` | `opcua_the_driver_capabilities_equal_the_connection_capabilities` and `opcua_capabilities_readme_table_matches_value` |
+| EtherNet/IP, S7, other baseline drivers | everything | none yet | planned | one record per driver, listed in the matrix below | milestones M4 to M5 |
 | Direct bench adapters: MAX31855 over SPI | frame decode (thermocouple and cold-junction temperature, open, short-to-ground and short-to-Vcc flags, negative readings, refused reserved-bit, inconsistent and all-zeros or all-ones frames), `Max31855::read` over `SpiBus`, the three measurements (`Bad` thermocouple with no value under a fault) | `boards` | simulator-tested | none (Stonecrab extension, no upstream row; ADR-0026) | scripted `FakeSpiBus` on a fake clock and property tests of the decode against a reference decoder (`boards_max31855`, `boards_properties`); no converter and no SPI controller took part; runbook [`hardware/max31855-spi.md`](hardware/max31855-spi.md), no record |
 | Direct bench adapters: Linux SPI backend | `LinuxSpiDev`: a `/dev/spidev` node read with `read(2)` on a worker thread, deadline-bounded, no dependency, no `unsafe`; cannot set the bus mode or speed | `adapters-linux` | simulator-tested | none (ADR-0026) | in-memory readers and temporary files (`boards_spidev`); no real node has been read |
 | Direct bench adapters: ADXL345 over I2C | `Adxl345` over `I2cBus`: identity check (DEVID, a wrong one is `Trust`), the configuration written by `init` alone (standby, FIFO bypass, zero offsets, range and full resolution, rate 3200 Hz to 6.25 Hz, FIFO mode, measure), the sample decode at every range and resolution with counts outside the resolution refused, `read_sample` (only a sample `DATA_READY` flags as new, otherwise `None`) and its three measurements in `[g]`, `read_fifo` into a `SampleBlock` (interval, axes, gapless sequence, the device's overrun flag, a full FIFO or one that filled during the drain by the host's clock, and the host's estimate of lost samples), a failed or dropped read ending the stream until `init` | `boards` | simulator-tested | none (Stonecrab extension, no upstream row; ADR-0029) | scripted `FakeI2cBus` on a fake clock (NACK, bus errors, stalls, silence, short replies) and property tests and an exhaustive pair sweep of the decode against a reference decoder (`boards_adxl345`, `boards_adxl345_properties`); bus-mock tested, no accelerometer and no I2C controller took part; runbook [`hardware/adxl345-i2c.md`](hardware/adxl345-i2c.md), no record |
@@ -102,7 +107,36 @@ hardware record exists.
 The driver boundary itself (`DriverRegistry`, `Driver`, `Connection`, configuration,
 address options, cancellation, the state watch, diagnostics) is `simulator-tested` through
 the common driver contract suite and `interoperability-tested` on a wire through the
-Modbus driver (`CORE-DRIVER-TRAIT`, `CORE-CONNECTION-TRAIT`, `CORE-REGISTRY`).
+Modbus and OPC UA drivers (`CORE-DRIVER-TRAIT`, `CORE-CONNECTION-TRAIT`, `CORE-REGISTRY`).
+
+### OPC UA operations
+
+These rows apply to the unreleased `opcua` feature. The [parity record](parity/opcua.md)
+identifies the PLC4X behavior and the [driver guide](../crates/stonecrab/docs/components/opcua.md)
+describes configuration and limits. “Both peers” means open62541 v1.5.9 and
+asyncua 2.1.0. The live browse and subscription checks used anonymous sessions
+with explicit SecurityPolicy None. Connection strings enable writes with
+`access=read-write`.
+
+| Operation | Level | Parity row | Evidence and limits |
+| --- | --- | --- | --- |
+| Connect, close and connection state | interoperability-tested | `OPCUA-OP-CONNECT`, `OPCUA-OP-CLOSE` | Both peers passed `opcua_interop_connects_and_closes_with_policy_none` and the [public contract](../interop/opcua-contract/README.md). |
+| Secure channel and Session setup | interoperability-tested | `OPCUA-POLICY-DEFAULT`, `OPCUA-DISC-GETENDPOINTS` | The [shared tests](evidence/opcua-s122.md) exercise Basic256Sha256, Aes128_Sha256_RsaOaep and Aes256_Sha256_RsaPss with SIGN and SIGN_ENCRYPT, with GetEndpoints discovery enabled and disabled. |
+| Anonymous, username and X.509 identities | interoperability-tested | `OPCUA-AUTH-ANONYMOUS`, `OPCUA-AUTH-USERNAME`, `OPCUA-AUTH-X509` | Both peers exercised `opcua_interop_protected_user_name_and_x509_sessions_use_each_policy_in_both_modes`. On SIGN_ENCRYPT, asyncua advertises a None username token policy. The test explicitly opts in with `allow-insecure-credentials=true` for that case. |
+| Read, including per-item failures | interoperability-tested | `OPCUA-OP-READ`, `OPCUA-READ-STATUS`, `OPCUA-READ-METADATA` | Both peers returned Boolean, Int32, Double and String alongside a missing node and served a 10,000-element secure read. The open62541 cases include `opcua_interop_reads_every_builtin_scalar_array_and_matrix_node` and `opcua_interop_reads_bytes_localized_text_and_both_timestamps`. |
+| Write and readback | interoperability-tested | `OPCUA-OP-WRITE`, `OPCUA-WRITE-TYPES` | Both peers accepted Int32 writes. The open62541 test `opcua_interop_write_then_read_round_trips_every_writable_type` also checks arrays and matrices. |
+| Bounded typed browse | interoperability-tested | `OPCUA-OP-BROWSE`, `OPCUA-BROWSE-ITEM` | On both peers `opcua_interop_browse_walks_the_test_namespace` checks access flags, matrix dimensions, readback through discovered addresses and truncation under a one-node budget. |
+| Native change of state | interoperability-tested | `OPCUA-OP-SUBSCRIBE-CHANGE`, `OPCUA-SUB-ITEM-FAILURE` | Both peers passed `opcua_interop_change_of_state_subscription_reports_the_counter` with a missing tag refused and increasing counter samples. The caller drives Publish through the receiver. |
+| Subscription routing and deletion | interoperability-tested | `OPCUA-SUB-PUBLISH`, `OPCUA-OP-UNSUBSCRIBE` | On open62541, `opcua_interop_three_subscriptions_on_distinct_tags_route_correctly` checks three streams on one Session, renewal during receipt and `BadNoSubscription` after deletion. |
+| Native cyclic reports and events | interoperability-tested | `OPCUA-OP-SUBSCRIBE-CYCLIC`, `OPCUA-OP-SUBSCRIBE-EVENT` | [Two open62541 cases](evidence/opcua-s118.md) verify constant-value reports retaining their original timestamps and successive events carrying Severity then Message. |
+| Read and write scalar custom structures | interoperability-tested | `OPCUA-READ-STRUCT-RESOLVE`, `OPCUA-WRITE-STRUCT` | On open62541 with anonymous None, [read](evidence/opcua-s119.md) and [write with readback](evidence/opcua-s120.md) use `DataTypeDefinition` with three required scalar fields. |
+| Legacy dictionary lookup, layout caching and lost structure write replies | simulator-tested | `OPCUA-READ-STRUCT-RESOLVE`, `OPCUA-WRITE-STRUCT` | [Scripted cases](evidence/opcua-s120.md) inspect metadata and outgoing bytes. An unresolved read preserves `typeId` and `body`. |
+| Optional masks and one-dimensional array fields in structures | build-tested | `OPCUA-READ-STRUCT-DECODE`, `OPCUA-WRITE-STRUCT` | Encoder and decoder vectors cover built-in field types 1 through 12. `opcua_a_structure_with_one_dimensional_arrays_decodes` checks array members. |
+| Token renewal and idle expiry | interoperability-tested | `OPCUA-LIFE-RENEWAL` | Both peers renewed tokens on one socket. [Idle recovery](../interop/open62541/README.md#s109-renewal-and-idle-recovery) on open62541 checked a fresh handshake before the next read. |
+| Request-driven recovery and lost replies | interoperability-tested | `OPCUA-OP-RECONNECT`, `OPCUA-DIV-RECONNECT` | The [fault suite](evidence/opcua-s121.md) used open62541 and anonymous None. A lost Int32 write reply yielded `Unknown`. An independent observer confirmed the server applied the write and the client did not replay it on reconnect. |
+| Reconnect with protected Sessions | simulator-tested | `OPCUA-OP-RECONNECT` | `opcua_a_lost_session_is_replaced_by_a_new_session_on_reconnect` uses a scripted peer across the three RSA policies. |
+| Binary service codec | build-tested | `OPCUA-WIRE-SERVICES-USED` | `opcua_the_fourteen_services_round_trip_through_the_codec` checks 14 requests and 13 replies. CloseSecureChannel is one way. `opcua_upstream_vector_service_request_bytes_match` checks six requests from the [pinned XML](../fixtures/opcua/UPSTREAM.md). The corpus has 22 exact matches, one canonical Read and zero refusals. All three occurrences of encoding ID 811 decode as `DataChangeNotification` with verified values and timestamps. |
+| Ping and device discovery | not supported | `OPCUA-OP-PING`, `OPCUA-OP-DISCOVER` | `opcua_an_unsupported_ping_performs_no_io_and_changes_no_state` and `opcua_an_unsupported_discover_performs_no_io` check local behavior. GetEndpoints is part of connection setup. |
 
 ## Upstream drivers, transports, tools and integrations
 
@@ -122,11 +156,7 @@ where this table says otherwise. Counts of rows per record are in the records th
 | Modbus TCP (`modbus-tcp`) | `modbus` feature | see the operations table above | [`parity/modbus.md`](parity/modbus.md) | M1 (read path and ping shipped); writes, polling subscriptions (S55), extended registers, UDP (S61) and TLS (S71) per the table above |
 | Modbus RTU (`modbus-rtu`) | `modbus` feature, `ModbusRtuDriver` | simulator-tested; interoperability-tested over a TCP gateway (jobs `interop-rtu`, S59b, and `interop-rtu-pty`, S60b) and through a serial port of the driver on a pseudo-terminal pair (job `interop-serial-port`, S59c, first hosted run 40849466167, 11 of 11); polling subscriptions and the failure paths diagslave cannot send are simulator-tested (see the operations table above) | [`parity/modbus-serial.md`](parity/modbus-serial.md) | M2: shipped in S59; HW2 to come |
 | Modbus ASCII (`modbus-ascii`) | `modbus` feature, `ModbusAsciiDriver` | simulator-tested; interoperability-tested over a TCP gateway (job `interop-ascii`, S60b) and through a serial port of the driver on a pseudo-terminal pair (job `interop-serial-port`, S59c, first hosted run 40849466167, 11 of 11); polling subscriptions and the failure paths diagslave cannot send are simulator-tested (see the operations table above) | [`parity/modbus-serial.md`](parity/modbus-serial.md) | M2: shipped in S60; HW2 to come |
-| OPC UA (`opcua`, unreleased) | Secure or explicit None sessions, typed reads, opt-in writes, renewal, reconnect, bounded typed browse and native change-of-state, cyclic and event subscriptions. | interoperability-tested with open62541 v1.5.9. An anonymous None session exercised three change-of-state subscriptions, renewal and server deletion. Local checks also verified cyclic repetition with original timestamps and event delivery in the requested field order. A server restart verified that disconnect ends the stream and the caller can subscribe again. No hardware. | [parity](parity/opcua.md) | M3 |
-| OPC UA transport recovery (`opcua`, unreleased) | Request-driven reconnect, bounded timeouts, late replies, partial chunks and an ambiguous Int32 write across restart. | interoperability-tested locally with open62541 v1.5.9 behind Toxiproxy 2.13.0 on anonymous None sessions. Protected recovery remains simulator-tested. | [Fault suite](../interop/opcua-toxi/README.md) | M3 (S121) |
-| OPC UA shared peer tests (`opcua`, unreleased) | None and three RSA policies, anonymous, username and X.509 sessions, channel renewal, reads, Int32 writes, browse and native change of state. | interoperability-tested with open62541 v1.5.9 and asyncua 2.1.0. The asyncua username token on SIGN_ENCRYPT requires explicit consent. | [Twelve shared cases](evidence/opcua-s122.md) | M3 (S122) |
-| OPC UA custom structure reads (`opcua`, unreleased) | Scalar binary structures with optional fields and scalar or one-dimensional array members of built-in types 1–12. Unresolved values retain `typeId` and `body`. Arrays of structures and subscription decoding remain unsupported. | interoperability-tested locally with open62541 v1.5.9 for [three required scalar fields via `DataTypeDefinition`](../interop/open62541/README.md#s119-custom-structure-reads). Legacy dictionary lookup, cache reuse and fallback are simulator-tested. Optional fields and array members are build-tested. | [parity](parity/opcua.md) | M3, S119 |
-| OPC UA custom structure writes (`opcua`, unreleased) | Complete scalar `Value` on a read-write connection. The target data type and binary encoding must use nonzero namespaces. | interoperability-tested locally with open62541 v1.5.9 for [three required fields and readback](../interop/open62541/README.md#s120-custom-structure-writes) on an anonymous None session. Legacy lookup, optional string presence and lost replies are simulator-tested. Array members are build-tested. | [parity](parity/opcua.md) | M3, S120 |
+| OPC UA (`opcua`, unreleased) | UA TCP client with read, opt-in write, typed browse and native subscriptions. Ping and device discovery are unavailable. | interoperability-tested for the [listed operations](#opc-ua-operations) on software peers | [OPC UA parity](parity/opcua.md) | [M3 exit evidence](evidence/opcua-s123.md) |
 | S7 (`s7`) | none | not supported | [`parity/s7.md`](parity/s7.md) | M4 |
 | EtherNet/IP (`eip`), Logix (`logix`) | none | not supported | [`parity/eip.md`](parity/eip.md) | M4 |
 | Beckhoff ADS/AMS (`ads`) | none | not supported | [`parity/ads.md`](parity/ads.md) | M5 |
@@ -307,6 +337,11 @@ unlimited attempts; `RetryPolicy` one attempt, retrying `Timeout`, `Disconnected
 | diagslave 3.6 (proconX freeware, proprietary; as above) run as `-m ascii -a 1 -b 19200 -d 7 -s 1 -p even` on a pseudo-terminal that socat 1.8.0.3-1+deb13u1 (pinned by exact version) makes and bridges to TCP port 1504, one connection at a time, on the same pinned `debian:trixie-slim` | nine `interop_ascii_` tests over `modbus-ascii:tcp://`: every area written and read back, a range selection, a write of 123 and a read of 125 registers (511-character frames), exception 02 for the file-record functions with the connection still good, a unit it does not serve (it is silent), and ping | the CI job `interop-ascii` (ubuntu, every push and pull request; first hosted run 40843548924, 9 of 9) and `mise run interop-ascii` (and `mise run interop`); 9 of 9 passed locally on colima, 2026-10-29 | `interoperability-tested` (ASCII over a TCP gateway behind a pseudo-terminal; no serial port of the driver; the server is closed-source freeware) |
 | diagslave 3.6 as above run as `-m rtu -a 1 -b 19200 -d 8 -s 1 -p none -f 20` on the same kind of pseudo-terminal behind socat, TCP port 1505 | the nine `interop_rtu_` tests again, with `interop_rtu_a_unit_the_slave_does_not_serve_is_silence` in place of the closed-connection one, over `modbus-rtu:tcp://` | the CI job `interop-rtu-pty` (ubuntu, every push and pull request; first hosted run 40843548924, 9 of 9) and `mise run interop-rtu-pty` (and `mise run interop`); 9 of 9 passed locally on colima, 2026-10-29 | `interoperability-tested` (RTU over a TCP gateway behind a pseudo-terminal; no serial port of the driver; the server is closed-source freeware) |
 | diagslave 3.6 (the pinned archive, its static Linux binary run on the host with no container; the archive is checked against its SHA-256 before it is unpacked and never redistributed) run as `-m rtu -a 1 -b 19200 -d 8 -s 1 -p none -f 20` and as `-m ascii -a 1 -b 19200 -d 7 -s 1 -p even` on one end of a pseudo-terminal pair that socat (Ubuntu's package on the runner, the version recorded in the evidence; 1.8.0.3-1+deb13u1 locally) makes under a temporary directory | the nine `interop_rtu_` tests (without the closed-connection one) over `modbus-rtu:///<dir>/ttyB?serial.baud-rate=19200&...`, the nine `interop_ascii_` tests over `modbus-ascii:///<dir>/ttyB?...`, and per framing the two `interop_serial_` tests: the silence before a request at 300 baud and with a 250 ms inter-frame delay, and a lost port (diagslave and the pair ended) that is `Disconnected` and reopened when the pair and a new diagslave are back; a check that the filter selects exactly 11 tests | the CI job `interop-serial-port` (ubuntu, every push and pull request; first hosted run 40849466167, RTU 11 of 11 and ASCII 11 of 11, on 2026-10-29, the first time the download, the SHA-256 check, the Linux probe and the job ran as written) and `mise run interop-serial-port` (Linux only, so not part of `mise run interop`); not on macOS (diagslave has no macOS binary and macOS refuses the baud-rate ioctl on a pseudo-terminal) | `interoperability-tested` (RTU and ASCII on a serial port of the driver, over a pseudo-terminal pair of a Linux host, with no electrical line, and no parity, data bits or flow control observed; the server is closed-source freeware) |
+| [open62541 v1.5.9](../interop/open62541/README.md) | 28 selected Rust tests, 41 native checks and the public Read example. The 28 include all 12 shared tests and open62541 cases for policy refusal, idle recovery, data types, subscriptions and custom structures. | `mise run interop-opcua` | `interoperability-tested` |
+| [asyncua 2.1.0](../interop/asyncua/README.md) | [12 shared Rust tests](evidence/opcua-s122.md) cover None, three RSA policies, identities and refusals, renewal, read, Int32 write, browse and native change of state. | `mise run interop-opcua-asyncua` | `interoperability-tested` |
+| Both OPC UA servers in disposable containers | `opcua_interop_contract_suite_passes_against_the_independent_server` exercised the public driver on anonymous None. Each server passed 16 of 35 cases with zero failures and 19 named skips. | [`mise run interop-opcua-contract`](../interop/opcua-contract/README.md) | `interoperability-tested` for those 16 cases |
+| open62541 v1.5.9 behind Toxiproxy 2.13.0 | [Eight real-clock tests](../interop/opcua-toxi/README.md) cover reset, black hole, latency, slicing, a mid-chunk cut, pause, restart with an active subscription and a lost write reply. A second proxy supports independent readback. | `mise run interop-opcua-toxi` | `interoperability-tested` on anonymous None |
+| Scripted OPC UA responder with `FakeClock` | `opcua_public_connection_contract_suite_is_green` passed 24 cases. Eight of these require scripted failures and were skipped by both live contract runs. The same 11 capability or polling cases were inapplicable in all three runs. | [`opcua_contract.rs`](../crates/stonecrab/tests/opcua_contract.rs) | `simulator-tested` |
 | the in-process simulator (`sim`) | the driver contract suite (29 passed, 4 skipped), `sim_read`, `profile_read` on the `sim` profiles | `cargo test --all-features`, CI jobs `test` and `examples` | `simulator-tested` |
 | loopback `ScriptedPeer` (testkit) | a holding-register read over real sockets and the contract suite (22 passed, 11 skipped) | `cargo test --all-features` | `simulator-tested` |
 | `FakeTransport` with a first-party MBAP responder and `FakeClock` | the contract suite (30 passed, 3 skipped), timing, retry, reconnect, cancellation and write-outcome tests | `cargo test --all-features` | `simulator-tested` |
@@ -331,15 +366,15 @@ both peers; a paused and a killed peer are tried on pymodbus only. Toxiproxy and
 
 | Platform | Toolchains | What CI does | Level |
 | --- | --- | --- | --- |
-| Linux x86_64 (`ubuntu-latest`) | 1.97.1 and 1.99.1 | build, nextest, `cargo test` with doctests; the quality, coverage, interop, interop-libmodbus, interop-modbus-tk, interop-toxiproxy, examples and fuzz-smoke jobs | `build-tested`; Modbus rows as above |
+| Linux x86_64 (`ubuntu-latest`) | 1.97.1 and 1.99.1 | Build, nextest, `cargo test` with doctests, quality checks, coverage, Modbus and OPC UA interoperability, examples and fuzz smoke tests | `build-tested` for the platform. See the [peer results](#peers-it-was-verified-against) for protocol checks. |
 | macOS (`macos-latest`) | 1.97.1 and 1.99.1 | build, nextest, `cargo test` | `build-tested` |
 | Windows (`windows-latest`) | 1.97.1 and 1.99.1 | build, nextest, `cargo test` | `build-tested` |
-| `aarch64-unknown-linux-gnu` | 1.99.1 | `cargo check --workspace --all-features` only (the `cross` job) | `build-tested` (compile check, no tests) |
+| `aarch64-unknown-linux-gnu` | 1.99.1 | The `cross` job checks all features and compares Modbus builds with and without OPC UA | `build-tested` (cross compilation only) |
 | `armv7-unknown-linux-gnueabihf` | 1.99.1 | the same | `build-tested` (compile check, no tests) |
 
 Per-OS results of the most recent hosted run are recorded in [`STATUS.md`](../STATUS.md).
 The drop-mid-write transport test is ignored on Windows, where loopback accepts a 32 MiB
-write at once. Docker-based interoperability runs on Linux only.
+write at once. The Docker CI jobs run on Linux. Local OPC UA checks used a macOS client and Linux containers.
 
 MSRV: Rust 1.97 (`rust-version` in the workspace manifest), exercised with 1.97.1 in the
 `test` matrix. The development toolchain is pinned to 1.99.1 in `rust-toolchain.toml` and
@@ -347,12 +382,12 @@ MSRV: Rust 1.97 (`rust-version` in the workspace manifest), exercised with 1.97.
 
 ## Mandatory failure cases (SPEC.md)
 
-The applicable cases of [`SPEC.md`](SPEC.md) "Mandatory failure cases" are tagged in the
-tests with `// covers: SPEC mandatory-failure-cases / F<n> ...`; list them with
-`grep -rn "covers: SPEC mandatory-failure-cases / F3" crates`. The numbering is the
-order of the SPEC bullets. Counts are the number of tagged tests at S31.
+The tags follow the order of the [mandatory failure cases](SPEC.md#mandatory-failure-cases).
+The F1 through F7 counts are a historical snapshot of tagged tests at S31.
+For example, `grep -rn "covers: SPEC mandatory-failure-cases / F3" crates`
+lists the current F3 tags. Later rows give their own dates or named evidence.
 
-| Tag | SPEC case | Alpha coverage | Tagged tests |
+| Tag | SPEC case | Coverage | Historical tagged tests |
 | --- | --- | --- | --- |
 | F1 | truncated headers and payloads, oversized lengths, malformed discriminators, unexpected function codes (invalid RTU checksums since S59, see below) | codec, PDU codec, MBAP framer, connection strings, profile loader | 50 |
 | F2 | TCP fragmentation and coalescing, peer close at each framing boundary, wrong transaction and unit ids, delayed replies after a timeout | transport, framing, session | 71 |
@@ -362,13 +397,14 @@ order of the SPEC bullets. Counts are the number of tagged tests at S31.
 | F6 | queue exhaustion, slow consumer, dropped events, stale last-known values, timestamp absence | queue exhaustion (`Backpressure`) and timestamp absence at the alpha; since then the subscription queue (S54: slow consumer, dropped events) and polling subscriptions (S55: skipped ticks counted, no burst after a stall); stale values wait for the stale tracker (S56) | 4 |
 | F7 | negative and scaled values, swapped words, integer boundaries, counter rollover, NaN and infinity, incompatible profile version | typed decoder, scaling pipeline, profile loader | 36 |
 | F8 | RTU: CRC errors, timing boundaries, serial disconnect and reopen, wrong unit replies, and a late reply after a timeout | RTU framer, RTU connection over the fake transport and fake clock (S59), tagged `RTU ...` rather than `F8` | 5 |
+| F9 | OPC UA certificates, credentials, security policy, renewal and subscription recovery | Outside the alpha. See [M3 failure cases](#opc-ua-failure-cases) for named tests. | — |
 | F10 | direct sensors: open and short thermocouple flags, invalid frames, SPI and I2C failures and timeouts, unavailable device, invalid identity, FIFO overflow (SPEC "Direct sensor extension") | MAX31855 frame decode, `Max31855`, `LinuxSpiDev` (S63); `Adxl345` and its sample decode over the scripted I2C bus (S64) | 34 |
 
 The RTU cases of SPEC.md (F8: CRC errors, timing boundaries, serial disconnect and
 reopen, wrong unit replies) are covered since S59 by the tests of
 `crates/stonecrab/tests/modbus_rtu.rs` tagged `// covers: SPEC mandatory-failure-cases /
-RTU ...`, on the in-memory transport and the fake clock. The OPC UA cases (F9) are out of
-scope for the alpha. The direct-sensor case (F10, the last bullet of SPEC.md) has been
+RTU ...`, on the in-memory transport and the fake clock.
+The direct-sensor case (F10, the last bullet of SPEC.md) has been
 covered since S63 for the MAX31855 over SPI (its flags, SPI failures and unavailable
 device) and since S64 for the ADXL345 over I2C (I2C failures and timeouts, a device that
 does not acknowledge, an invalid identity, invalid samples and FIFO levels, and the FIFO
@@ -376,9 +412,26 @@ overflow with its loss count, including a FIFO that fills during a stalled drain
 scripted buses. The F10 count is as of S64; the
 decode tests of S63 and S64 are also tagged F7, and the F7 count above was not recomputed.
 
+### OPC UA failure cases
+
+The F9 evidence comes from the [shared sessions](evidence/opcua-s122.md),
+the [open62541 tests](../interop/open62541/README.md), local configuration
+tests and the [restart test](evidence/opcua-s121.md). These are named M3
+checks. The historical tag counts above are unchanged.
+
+| F9 case | Observed behavior | Tests |
+| --- | --- | --- |
+| Untrusted or expired certificates | Both peers accepted the trusted control and refused an untrusted application. open62541 returned `BadSecurityChecksFailed` during OpenSecureChannel and asyncua returned `BadCertificateUntrusted` during CreateSession. The open62541 suite also exercises expired client and server certificates. | `opcua_interop_rejects_an_untrusted_application_certificate`, `opcua_interop_basic256sha256_refuses_untrusted_expired_and_empty_trust_peers` |
+| Rejected credentials | Both peers refused a wrong password and an untrusted X.509 user certificate under each RSA policy. | `opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_user_certificate` |
+| Unsupported security policy | Local parsing rejects deprecated Basic128Rsa15 and Basic256 and unknown names with `InvalidConfig`. A secure connection fails against the None-only open62541 endpoint. | `opcua_basic128rsa15_is_refused_as_deprecated`, `opcua_basic256_is_refused_as_deprecated`, `opcua_config_security_policy_unknown_name_is_invalid_config` and the open62541 refusal case above |
+| Session lifetime and renewal | Active Sessions continued reading through secure channel token renewals on one socket with both peers. On open62541 an expired idle Session required a new handshake on the next call. | `opcua_interop_none_channel_renews_its_token_on_the_same_socket`, `opcua_interop_renewal_survives_three_short_lifetimes_under_sign_encrypt`, `opcua_interop_idle_channel_or_session_is_reopened_before_the_next_read` |
+| Subscription recovery | Killing open62541 ended the receiver with `Disconnected`. After restart the next read opened a new Session. The caller subscribed again and received a sample while the original stream remained closed. | `interop_opcua_kill_ends_the_subscription_and_restart_allows_a_new_one` |
+
 ## Divergences from upstream
 
-Every divergence has a row, an upstream reference at `file:line` of the pinned commit, a
+The [OPC UA record](parity/opcua.md#divergences-from-upstream) covers differences
+in reconnect, subscription delivery and other client behavior.
+Each Modbus divergence has a row, an upstream reference at `file:line` of the pinned commit, a
 protocol-standard section or an upstream-issue note, and a regression test, in the
 "Divergences from upstream" table of [`parity/modbus.md`](parity/modbus.md). Upstream
 issues for quirks a, b, c, e, f and g are drafted in `docs/evidence/upstream-issues/` and
@@ -417,14 +470,24 @@ byte-order names (`MB-ADDR-CONFIG-BLOCK`). Inferences about upstream behavior ar
 
 ## Known gaps
 
-Calendar types, TLS-PSK, and hardware verification (the serial port of the RTU and ASCII drivers
-has met diagslave on a pseudo-terminal pair in a hosted run, job `interop-serial-port` of
-S59c, run 40849466167, 11 of 11 per framing, but no electrical line or device, and a
-pseudo-terminal cannot show parity, data bits or flow control) are listed above; Modbus
-subscriptions poll since S55, extended registers are read and written since S50 and text
-types since S49. Also not done: a mutation threshold as a gate (one recorded run,
-`docs/evidence/alpha.md`), soak and benchmark gates, branch-coverage gating (line
-coverage per module is gated, ADR-0005), a differential test against PLC4J, and a write
-whose outcome is lost on demand against an independent server (the fault is injected on
-the fake transport and over loopback, not against pymodbus).
+OPC UA recovery requires the application to create a new subscription after
+transport loss. Automatic subscription transfer and Republish are unavailable.
+The live fault suite used anonymous None with open62541. Protected reconnect
+has scripted coverage. Live event delivery, cyclic reports and custom structure
+writeback have only been checked with open62541. The custom structure codec
+supports scalar structures with built-in fields and one-dimensional array
+members. Arrays of structures, nested structures and custom structure decoding
+in subscriptions remain unsupported. No hardware or real-time behavior has
+been verified. See the [M3 evidence](evidence/opcua-s123.md).
+
+Modbus gaps include calendar types, TLS-PSK and hardware verification.
+The S59c `interop-serial-port` run 40849466167 passed 11 of 11 tests per
+framing with diagslave on a pseudo-terminal pair. Electrical lines, physical
+devices, parity, data bits and flow control remain unverified. A lost Modbus
+write reply has coverage on the fake transport and over loopback. The
+independent-server test for this fault used [OPC UA with open62541](evidence/opcua-s121.md).
+
+Project-wide gaps include a differential test against PLC4J and gates for
+mutation scores, soak tests, benchmarks and branch coverage. Line coverage
+is gated by module (ADR-0005). See the [alpha mutation run](evidence/alpha.md).
 [`STATUS.md`](../STATUS.md) carries the current list.
