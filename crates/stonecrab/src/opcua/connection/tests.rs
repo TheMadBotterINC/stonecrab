@@ -1,6 +1,7 @@
 use super::*;
 use crate::opcua::codec::NodeId;
 use crate::opcua::frame::{Body, OpcuaFramer};
+use crate::opcua::interop::Peer;
 use crate::opcua::responder::{Device, close_response, int32_value, message, read_results};
 use crate::opcua::service::decode_service;
 use crate::opcua::{OpcuaAddress, OpcuaDataType, OpcuaDriver};
@@ -16,9 +17,9 @@ use std::task::{Context, Waker};
 const URI: &str = "opcua://fake:4840/path?security-policy=NONE&request-timeout-ms=25";
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_browse_walks_the_test_namespace() {
-    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let uri = Peer::selected().uri();
     let driver = OpcuaDriver::new();
     let config = driver.parse_config(&uri).unwrap();
     let connection = driver.connect(config).await.unwrap();
@@ -636,13 +637,13 @@ fn opcua_read_timeout_and_bounded_retries_use_the_fake_clock() {
 }
 
 #[tokio::test]
-#[ignore = "requires open62541; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 #[expect(
     clippy::disallowed_macros,
     reason = "interop evidence records verified read facts"
 )]
 async fn opcua_interop_reads_boolean_int32_double_and_string_with_policy_none() {
-    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").expect("URI");
+    let uri = Peer::selected().uri();
     let driver = OpcuaDriver::new();
     let connection = driver
         .connect(driver.parse_config(&uri).unwrap())
@@ -1425,9 +1426,9 @@ async fn next_counter(stream: &mut crate::Subscription) -> u32 {
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_change_of_state_subscription_reports_the_counter() {
-    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
+    let uri = Peer::selected().uri();
     let driver = OpcuaDriver::new();
     let connection = driver
         .connect(driver.parse_config(&uri).unwrap())
