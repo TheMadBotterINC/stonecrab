@@ -1,0 +1,13 @@
+# Image recipes and dependencies are recorded under ../open62541 and ../asyncua.
+
+[[file]]
+path = "interop.sh"
+origin = "Authored for S123 using the Stonecrab open62541 and asyncua harnesses"
+license = "Apache-2.0"
+note = "First-party test selection, loopback peer lifecycle and report collection."
+
+[[file]]
+path = "README.md"
+origin = "Authored for S123"
+license = "Apache-2.0"
+note = "First-party reproduction instructions and evidence scope."

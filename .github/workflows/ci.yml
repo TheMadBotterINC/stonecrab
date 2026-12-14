@@ -446,6 +446,24 @@ jobs:
           path: target/interop-evidence/asyncua/
       - run: interop/asyncua/interop.sh stop
         if: ${{ always() }}
+  interop-opcua-contract:
+    # S123. Run the same public contract with both peers in fresh containers.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 tag, 2026-10-16
+        with:
+          toolchain: "1.99.1"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.148
+      - run: interop/opcua-contract/interop.sh
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: interop-opcua-contract-evidence
+          path: target/interop-evidence/opcua-contract/
+          if-no-files-found: error
   interop-modbus-tk:
     # The driver against a scripted multi-unit server: modbus-tk 1.1.5 in Docker, a first-party
     # script built from interop/modbus-tk/ on the python:3.12-slim image pinned by digest (slice
