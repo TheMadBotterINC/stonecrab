@@ -1,0 +1,8 @@
+# Only first-party peer sources, tests and the shared certificate recipe.
+*
+!interop/asyncua/requirements.txt
+!interop/asyncua/server.py
+!interop/asyncua/nodes.py
+!interop/asyncua/test_server.py
+!interop/asyncua/test_nodes.py
+!interop/open62541/pki.sh

@@ -353,7 +353,9 @@ sequence wrap and forced delayed old-token overlap remain independently UNVERIFI
 
 ### Typed browse and data change checks
 
-The gate selects exactly 27 tests. The S113 public browse case walks the Interop
+The gate selects exactly 28 tests. S122 adds a trusted control and checks
+the same untrusted application against [both peers](../asyncua/README.md).
+The S113 public browse case walks the Interop
 namespace, verifies typed addresses, access and array dimensions, then reads every
 variable through the discovered address. Unsupported wire types return per-item
 errors. A separate Objects walk checks truncation under a one-node budget.

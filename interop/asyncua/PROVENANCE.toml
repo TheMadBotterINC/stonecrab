@@ -1,0 +1,63 @@
+# First-party sources for decision E20. No upstream Python code or wheels
+# are checked in. DEPENDENCIES.md records the external licenses and hashes.
+# The certificate recipe is shared with ../open62541/PROVENANCE.toml.
+
+[[file]]
+path = "Dockerfile"
+origin = "Authored for S122 using the Stonecrab pymodbus image pin and factory namespace cache"
+license = "Apache-2.0"
+note = "Build and run recipe for the independent Python process."
+
+[[file]]
+path = "Dockerfile.dockerignore"
+origin = "Authored for S122"
+license = "Apache-2.0"
+note = "Build context allowlist."
+
+[[file]]
+path = "requirements.txt"
+origin = "Authored for S122 from PyPI release metadata and wheel digests"
+license = "Apache-2.0"
+note = "Dependency manifest only. See DEPENDENCIES.md for the separate wheel licenses."
+
+[[file]]
+path = "server.py"
+origin = "Authored for S122 using the asyncua server and certificate APIs"
+license = "Apache-2.0"
+note = "Endpoint, trust, identity and transport configuration."
+
+[[file]]
+path = "nodes.py"
+origin = "Authored for S122 from the Stonecrab S81 address space"
+license = "Apache-2.0"
+note = "Synthetic values, Reading type, counter and event source."
+
+[[file]]
+path = "test_nodes.py"
+origin = "Authored for S122 from the S81 node and wire expectations"
+license = "Apache-2.0"
+note = "In-process tests with synthetic data."
+
+[[file]]
+path = "test_server.py"
+origin = "Authored for S122 against the disposable PKI"
+license = "Apache-2.0"
+note = "In-process server and identity checks."
+
+[[file]]
+path = "interop.sh"
+origin = "Authored for S122 using the Stonecrab open62541 harness"
+license = "Apache-2.0"
+note = "Peer lifecycle, exact test selection and evidence collection."
+
+[[file]]
+path = "README.md"
+origin = "Authored for S122"
+license = "Apache-2.0"
+note = "Reproduction instructions and verification scope."
+
+[[file]]
+path = "DEPENDENCIES.md"
+origin = "Authored for S122 from the pinned wheels and their metadata"
+license = "Apache-2.0"
+note = "Dependency provenance and verification procedure."

@@ -40,6 +40,10 @@ mod event;
 )]
 mod generated;
 mod identity;
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+#[path = "../tests/support/opcua_interop.rs"]
+mod interop;
 mod lane;
 #[cfg(test)]
 #[cfg(feature = "testkit")]

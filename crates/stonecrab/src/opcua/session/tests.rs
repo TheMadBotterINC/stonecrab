@@ -11,6 +11,7 @@ use crate::opcua::connection::OpcuaConnection;
 use crate::opcua::frame::{Body, Frame, OpcuaFramer};
 use crate::opcua::generated::message_security_mode::MessageSecurityMode;
 use crate::opcua::generated::user_token_type::UserTokenType;
+use crate::opcua::interop::Peer;
 use crate::opcua::responder::{
     acknowledge, activate_response, close_response, create_response, message, open_response,
     service_fault,
@@ -113,46 +114,37 @@ async fn opcua_interop_basic256sha256_refuses_untrusted_expired_and_empty_trust_
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_basic256sha256_public_sessions_read_write_and_close_in_both_modes() {
-    assert_secure_native_session("Basic256Sha256").await;
+    assert_secure_session("Basic256Sha256").await;
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_aes128_sha256_rsaoaep_public_sessions_read_write_and_close_in_both_modes() {
-    assert_secure_native_session("Aes128_Sha256_RsaOaep").await;
+    assert_secure_session("Aes128_Sha256_RsaOaep").await;
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_aes256_sha256_rsapss_public_sessions_read_write_and_close_in_both_modes() {
-    assert_secure_native_session("Aes256_Sha256_RsaPss").await;
+    assert_secure_session("Aes256_Sha256_RsaPss").await;
 }
 
 #[expect(
     clippy::disallowed_macros,
     reason = "the ignored interop tests record non-secret secure session results"
 )]
-async fn assert_secure_native_session(policy: &str) {
+async fn assert_secure_session(policy: &str) {
     use crate::opcua::OpcuaAddress;
-    use crate::opcua::pki::Scratch;
     use crate::{PlcValue, Tag, TagId};
-    let base = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
-    let base = base.split('?').next().unwrap();
-    let pki =
-        std::path::PathBuf::from(std::env::var("STONECRAB_INTEROP_OPEN62541_PKI_DIR").unwrap());
-    let mut pem = std::fs::read_to_string(pki.join("client.cert.pem")).unwrap();
-    pem.push_str(&std::fs::read_to_string(pki.join("client.key.pem")).unwrap());
-    let scratch = Scratch::new();
-    let key = scratch.write("client.pem", &pem);
+    let application = Peer::selected().application("client");
     for mode in ["SIGN", "SIGN_ENCRYPT"] {
         for discovery in [false, true] {
             let driver = OpcuaDriver::new();
             let uri = format!(
-                "{base}?security-policy={policy}&message-security={mode}&discovery={discovery}&tls.keystore={}&server-certificate-file={}&access=read-write&encoding.receive-buffer-size=8192&encoding.send-buffer-size=8192",
-                key.display(),
-                pki.join("server.cert.der").display()
+                "{}&access=read-write&encoding.receive-buffer-size=8192&encoding.send-buffer-size=8192",
+                application.uri(policy, mode, discovery)
             );
             let connection = driver
                 .connect(driver.parse_config(&uri).unwrap())
@@ -539,13 +531,13 @@ fn opcua_read_only_writes_are_refused_and_read_fails_after_close() {
 }
 
 #[tokio::test]
-#[ignore = "requires the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 #[expect(
     clippy::disallowed_macros,
     reason = "interop evidence records public connection facts"
 )]
 async fn opcua_interop_connects_and_closes_with_policy_none() {
-    let uri = std::env::var("STONECRAB_INTEROP_OPEN62541").expect("interop URI");
+    let uri = Peer::selected().uri();
     let driver = OpcuaDriver::new();
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(driver)).unwrap();
@@ -1463,21 +1455,12 @@ async fn opcua_interop_username_over_none_requires_opt_in_and_wrong_password_is_
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_protected_user_name_and_x509_sessions_use_each_policy_in_both_modes() {
-    use crate::opcua::pki::Scratch;
-    let base = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
-    let base = base.split('?').next().unwrap();
-    let pki =
-        std::path::PathBuf::from(std::env::var("STONECRAB_INTEROP_OPEN62541_PKI_DIR").unwrap());
-    let password = std::fs::read_to_string(pki.join("user-password")).unwrap();
-    let scratch = Scratch::new();
-    let pem = format!(
-        "{}{}",
-        std::fs::read_to_string(pki.join("client.cert.pem")).unwrap(),
-        std::fs::read_to_string(pki.join("client.key.pem")).unwrap()
-    );
-    let key = scratch.write("client.pem", &pem);
+    let peer = Peer::selected();
+    let application = peer.application("client");
+    let pki = &application.pki;
+    let password = peer.password();
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(OpcuaDriver::new())).unwrap();
     for policy in [
@@ -1487,17 +1470,26 @@ async fn opcua_interop_protected_user_name_and_x509_sessions_use_each_policy_in_
     ] {
         for mode in ["SIGN", "SIGN_ENCRYPT"] {
             for discovery in [false, true] {
-                let uri = format!(
-                    "{base}?security-policy={policy}&message-security={mode}&discovery={discovery}&tls.keystore={}&server-certificate-file={}",
-                    key.display(),
-                    pki.join("server.cert.der").display()
-                );
+                let uri = application.uri(policy, mode, discovery);
                 for credentials in [
                     crate::Credentials::new("stonecrab", password.trim()),
                     crate::Credentials::x509(pki.join("user.cert.der"), pki.join("user.key.pem")),
                 ] {
+                    let token_uri = peer.token_uri(&uri, &credentials);
+                    if token_uri != uri {
+                        let refusal = registry
+                            .connect_with(
+                                &uri,
+                                crate::Credentials::new("stonecrab", password.trim()),
+                            )
+                            .await
+                            .err()
+                            .expect("a plain username token requires explicit consent");
+                        assert_eq!(refusal.kind(), ErrorKind::Authentication);
+                        assert!(crate::opcua::service::service_status(&refusal).is_none());
+                    }
                     let connection = registry
-                        .connect_with(&uri, credentials)
+                        .connect_with(&token_uri, credentials)
                         .await
                         .unwrap_or_else(|error| {
                             panic!("{policy} {mode} discovery={discovery}: {error:?}")
@@ -1510,20 +1502,11 @@ async fn opcua_interop_protected_user_name_and_x509_sessions_use_each_policy_in_
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_user_certificate() {
-    use crate::opcua::pki::Scratch;
-    let base = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
-    let base = base.split('?').next().unwrap();
-    let pki =
-        std::path::PathBuf::from(std::env::var("STONECRAB_INTEROP_OPEN62541_PKI_DIR").unwrap());
-    let scratch = Scratch::new();
-    let pem = format!(
-        "{}{}",
-        std::fs::read_to_string(pki.join("client.cert.pem")).unwrap(),
-        std::fs::read_to_string(pki.join("client.key.pem")).unwrap()
-    );
-    let key = scratch.write("client.pem", &pem);
+    let peer = Peer::selected();
+    let application = peer.application("client");
+    let pki = &application.pki;
     let mut registry = DriverRegistry::new();
     registry.register(Arc::new(OpcuaDriver::new())).unwrap();
     for policy in [
@@ -1531,11 +1514,7 @@ async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_
         "Aes128_Sha256_RsaOaep",
         "Aes256_Sha256_RsaPss",
     ] {
-        let uri = format!(
-            "{base}?security-policy={policy}&message-security=SIGN_ENCRYPT&tls.keystore={}&server-certificate-file={}",
-            key.display(),
-            pki.join("server.cert.der").display()
-        );
+        let uri = application.uri(policy, "SIGN_ENCRYPT", true);
         for credentials in [
             crate::Credentials::new("stonecrab", "wrong-password-sentinel"),
             crate::Credentials::x509(
@@ -1543,8 +1522,9 @@ async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_
                 pki.join("untrusted.key.pem"),
             ),
         ] {
+            let token_uri = peer.token_uri(&uri, &credentials);
             let error = registry
-                .connect_with(&uri, credentials)
+                .connect_with(&token_uri, credentials)
                 .await
                 .err()
                 .unwrap();
@@ -1554,6 +1534,10 @@ async fn opcua_interop_protected_identities_refuse_wrong_password_and_untrusted_
                 "{policy}: {error:?}"
             );
             assert!(!format!("{error:?}").contains("sentinel"));
+            assert!(
+                crate::opcua::service::service_status(&error).is_some(),
+                "the peer must reject the token"
+            );
         }
     }
 }

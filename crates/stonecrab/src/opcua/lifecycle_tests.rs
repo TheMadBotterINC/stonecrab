@@ -7,6 +7,7 @@ use super::codec::{NodeId, UaByteString};
 use super::frame::{Body, Frame};
 use super::generated::extension_object_definition::ExtensionObjectDefinition as Service;
 use super::generated::security_token_request_type::SecurityTokenRequestType;
+use super::interop::{Application, Peer};
 use super::options::{MessageSecurity, SecurityPolicy};
 use super::secure_responder::Fixture;
 use super::{OpcuaAddress, OpcuaDriver};
@@ -408,6 +409,7 @@ fn opcua_dropping_an_inflight_renewal_never_resumes_with_the_old_token() {
 struct NativeFactory {
     tcp: crate::transport::TcpFactory,
     opens: std::sync::atomic::AtomicUsize,
+    open_messages: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl crate::transport::TransportFactory for NativeFactory {
@@ -419,28 +421,65 @@ impl crate::transport::TransportFactory for NativeFactory {
     ) -> crate::OpFuture<'a, Box<dyn crate::transport::Transport>> {
         self.opens
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.tcp.open(endpoint, limits, deadline)
+        Box::pin(async move {
+            let socket = self.tcp.open(endpoint, limits, deadline).await?;
+            let observed: Box<dyn crate::transport::Transport> = Box::new(ObservedTcp {
+                socket,
+                open_messages: Arc::clone(&self.open_messages),
+            });
+            Ok(observed)
+        })
     }
 }
 
-fn native_uri(policy: &str, lifetime: u32, session: u32) -> (super::pki::Scratch, String) {
-    let base = std::env::var("STONECRAB_INTEROP_OPEN62541").unwrap();
-    let base = base.split('?').next().unwrap();
-    let pki =
-        std::path::PathBuf::from(std::env::var("STONECRAB_INTEROP_OPEN62541_PKI_DIR").unwrap());
-    let scratch = super::pki::Scratch::new();
-    let pem = format!(
-        "{}{}",
-        std::fs::read_to_string(pki.join("client.cert.pem")).unwrap(),
-        std::fs::read_to_string(pki.join("client.key.pem")).unwrap()
-    );
-    let key = scratch.write("application.pem", &pem);
+/// Count complete `OpenSecureChannel` sends. A single TCP connection alone
+/// would also pass if the peer silently assigned a longer token lifetime.
+struct ObservedTcp {
+    socket: Box<dyn crate::transport::Transport>,
+    open_messages: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl crate::transport::Transport for ObservedTcp {
+    fn send(&mut self, bytes: bytes::Bytes, deadline: crate::Deadline) -> crate::OpFuture<'_, ()> {
+        let open = bytes.starts_with(b"OPNF");
+        Box::pin(async move {
+            self.socket.send(bytes, deadline).await?;
+            if open {
+                self.open_messages
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            Ok(())
+        })
+    }
+
+    fn recv<'a>(
+        &'a mut self,
+        buffer: &'a mut bytes::BytesMut,
+        deadline: crate::Deadline,
+    ) -> crate::OpFuture<'a, usize> {
+        self.socket.recv(buffer, deadline)
+    }
+
+    fn shutdown(&mut self, deadline: crate::Deadline) -> crate::OpFuture<'_, ()> {
+        self.socket.shutdown(deadline)
+    }
+
+    fn peer(&self) -> &crate::Endpoint {
+        self.socket.peer()
+    }
+
+    fn limits(&self) -> &crate::ResourceLimits {
+        self.socket.limits()
+    }
+}
+
+fn native_uri(policy: &str, lifetime: u32, session: u32) -> (Application, String) {
+    let application = Peer::selected().application("client");
     let uri = format!(
-        "{base}?security-policy={policy}&message-security=SIGN_ENCRYPT&discovery=false&channel-lifetime-ms={lifetime}&min-channel-lifetime-ms=1&session-timeout-ms={session}&tls.keystore={}&server-certificate-file={}",
-        key.display(),
-        pki.join("server.cert.der").display()
+        "{}&channel-lifetime-ms={lifetime}&min-channel-lifetime-ms=1&session-timeout-ms={session}",
+        application.uri(policy, "SIGN_ENCRYPT", false)
     );
-    (scratch, uri)
+    (application, uri)
 }
 
 fn native_read(connection: &dyn Connection) -> ReadRequest {
@@ -454,14 +493,18 @@ fn native_read(connection: &dyn Connection) -> ReadRequest {
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_renewal_survives_three_short_lifetimes_under_sign_encrypt() {
+    let (lifetime, session, run_ms) = match Peer::selected() {
+        Peer::Open62541 => (1500, 120_000, 4800),
+        Peer::Asyncua => (5000, 1000, 16_000),
+    };
     for policy in [
         "Basic256Sha256",
         "Aes128_Sha256_RsaOaep",
         "Aes256_Sha256_RsaPss",
     ] {
-        let (_scratch, uri) = native_uri(policy, 1500, 120_000);
+        let (_application, uri) = native_uri(policy, lifetime, session);
         let factory = Arc::new(NativeFactory::default());
         let clock = Arc::new(crate::transport::SystemClock::default());
         let driver = OpcuaDriver::new()
@@ -473,7 +516,7 @@ async fn opcua_interop_renewal_survives_three_short_lifetimes_under_sign_encrypt
             .unwrap();
         let until = clock
             .now()
-            .checked_add(Duration::from_millis(4800))
+            .checked_add(Duration::from_millis(run_ms))
             .unwrap();
         while clock.now() < until {
             assert_eq!(
@@ -495,14 +538,27 @@ async fn opcua_interop_renewal_survives_three_short_lifetimes_under_sign_encrypt
             1,
             "renewal must preserve the socket"
         );
+        assert!(
+            factory
+                .open_messages
+                .load(std::sync::atomic::Ordering::Relaxed)
+                >= 4,
+            "{policy}: one initial OPN and at least three renewals"
+        );
         connection.close().await.unwrap();
     }
 }
 
 #[tokio::test]
-#[ignore = "needs the independent open62541 peer; interop/open62541/interop.sh tests"]
+#[ignore = "requires the open62541 or asyncua interop harness"]
 async fn opcua_interop_none_channel_renews_its_token_on_the_same_socket() {
-    let (_scratch, uri) = native_uri("NONE", 1000, 120_000);
+    let (lifetime, session, interval) = match Peer::selected() {
+        Peer::Open62541 => (1000, 120_000, 800),
+        // asyncua revises the requested one-second session to five seconds.
+        // Waiting longer than the request catches a client ignoring the revision.
+        Peer::Asyncua => (5000, 1000, 1100),
+    };
+    let (_application, uri) = native_uri("NONE", lifetime, session);
     let factory = Arc::new(NativeFactory::default());
     let clock = Arc::new(crate::transport::SystemClock::default());
     let driver = OpcuaDriver::new()
@@ -514,7 +570,12 @@ async fn opcua_interop_none_channel_renews_its_token_on_the_same_socket() {
         .unwrap();
     for _ in 0..5 {
         clock
-            .sleep_until(clock.now().checked_add(Duration::from_millis(800)).unwrap())
+            .sleep_until(
+                clock
+                    .now()
+                    .checked_add(Duration::from_millis(interval))
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -528,6 +589,13 @@ async fn opcua_interop_none_channel_renews_its_token_on_the_same_socket() {
         );
     }
     assert_eq!(factory.opens.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(
+        factory
+            .open_messages
+            .load(std::sync::atomic::Ordering::Relaxed)
+            >= 2,
+        "one initial OPN and a renewal are required"
+    );
     connection.close().await.unwrap();
 }
 

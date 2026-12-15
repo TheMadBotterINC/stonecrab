@@ -41,6 +41,7 @@
 #                            interop`, which stays the Modbus TCP peers until the OPC UA peer
 #                            has proved stable)
 #   mise run interop-opcua-toxi = CI "interop-opcua-toxi" job alone (S121)
+#   mise run interop-opcua-asyncua = CI "interop-opcua-asyncua" job alone (S122)
 #   mise run interop-serial-port = CI "interop-serial-port" job (slice S59c; Linux only: diagslave
 #                            and socat on a pseudo-terminal pair of the host, the drivers' serial
 #                            carrier; not part of `mise run interop`, which also runs on macOS)
@@ -260,6 +261,10 @@ run = "interop/open62541/interop.sh run"
 [tasks.interop-opcua-toxi]
 description = "Run OPC UA transport fault tests against open62541 v1.5.9 behind Toxiproxy 2.13.0, check plaintext framing with tshark and keep evidence in target/interop-evidence/opcua-toxi/ (S121)"
 run = "interop/opcua-toxi/interop.sh run"
+
+[tasks.interop-opcua-asyncua]
+description = "Check Python coverage and run the shared Rust OPC UA tests against an asyncua 2.1.0 server in Docker, keeping evidence in target/interop-evidence/asyncua/ (S122)"
+run = "interop/asyncua/interop.sh run"
 
 [tasks.interop-serial-port]
 description = "Run diagslave 3.6 (the pinned archive, checked against its SHA-256, no container) as a Modbus RTU and then a Modbus ASCII slave on one end of a pseudo-terminal pair that socat makes on this Linux host, and run the modbus-rtu and modbus-ascii interop tests against the other end through the drivers' serial carrier, with the line silence and a lost port reopened, keeping the evidence in target/interop-evidence/diagslave-serial-rtu/ and diagslave-serial-ascii/ (slice S59c, ADR-0024)"

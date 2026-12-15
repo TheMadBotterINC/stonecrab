@@ -5,6 +5,11 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Test evidence (S122)** The [asyncua suite](interop/asyncua/README.md)
+  verifies the same 12 OPC UA client cases as open62541, including
+  secure sessions, credentials, renewal, reads, writes, browse and
+  change-of-state delivery. The URI fuzz test now recognizes the
+  supported `subscription-queue-size` option.
 - **Fixed** an OPC UA write stack overflow on Windows in the 128 KiB
   regression test. The subscription pump now polls a pinned write operation.
 - **Test evidence (S121)** Eight [transport fault tests](interop/opcua-toxi/README.md)
