@@ -92,19 +92,28 @@ jobs:
           name: feature-footprint
           path: target/feature-footprint/
   cross:
-    # ring (feature tls, ADR-0032) compiles C and assembly in its build script, so even a
-    # cargo check of these targets needs their C cross compilers and C library headers; cc
-    # finds Ubuntu's compilers by name.
+    # ring and AWS-LC need C cross compilers and headers even for cargo check.
+    # S123 also links and measures the driver registry on each target.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross binutils-arm-linux-gnueabihf
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 tag, 2026-10-16
         with:
           toolchain: "1.99.1"
           targets: aarch64-unknown-linux-gnu, armv7-unknown-linux-gnueabihf
       - run: cargo check --locked --workspace --all-features --target aarch64-unknown-linux-gnu
       - run: cargo check --locked --workspace --all-features --target armv7-unknown-linux-gnueabihf
+      - run: scripts/cross-footprint.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cross-footprint
+          path: target/cross-footprint/
+          if-no-files-found: error
   dependencies:
     runs-on: ubuntu-latest
     steps:
@@ -437,6 +446,24 @@ jobs:
           path: target/interop-evidence/asyncua/
       - run: interop/asyncua/interop.sh stop
         if: ${{ always() }}
+  interop-opcua-contract:
+    # S123. Run the same public contract with both peers in fresh containers.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 tag, 2026-10-16
+        with:
+          toolchain: "1.99.1"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.148
+      - run: interop/opcua-contract/interop.sh
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: interop-opcua-contract-evidence
+          path: target/interop-evidence/opcua-contract/
+          if-no-files-found: error
   interop-modbus-tk:
     # The driver against a scripted multi-unit server: modbus-tk 1.1.5 in Docker, a first-party
     # script built from interop/modbus-tk/ on the python:3.12-slim image pinned by digest (slice

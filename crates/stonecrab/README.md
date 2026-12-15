@@ -47,8 +47,7 @@ The foundation re-exported at the root includes scalar values, identifiers,
 capabilities, errors, deadlines, redacted secrets, immutable tags, bounded read requests,
 correlated read results, original protocol diagnostics and explicit unknown write
 outcomes, and the `Driver`, `Connection` and `DriverRegistry` boundary. Those are pure data
-contracts and traits; a driver (the simulator, or the Modbus driver) performs the
-operations.
+contracts and traits. A driver implements the operations for each protocol.
 
 | Capability | Support level |
 | --- | --- |
@@ -82,6 +81,18 @@ operations.
 | `boards`: ADXL345 over I2C (identity, configuration, decode, FIFO sample blocks with overflow and loss), over a scripted bus; no Linux I2C backend yet | simulator-tested |
 | Hardware verification | planned |
 
+## OPC UA capabilities
+
+With the `opcua` feature, `Driver::capabilities()` and
+`Connection::capabilities()` report the same operations.
+
+| Driver | Read | Write | Subscribe | Browse | Ping | Discover |
+| --- | --- | --- | --- | --- | --- | --- |
+| OPC UA | yes | yes | Native | yes | no | no |
+
+Connections default to read-only. The `discovery` option controls endpoint
+selection during secure connection setup. It cannot locate devices on the network.
+
 For a custom OPC UA value, call `Connection::read` with the variable's address.
 The driver decodes scalar binary structures into `PlcValue::Struct` in field
 order. Use `PlcStruct::get` to look up a field by name. With no matching
@@ -105,8 +116,10 @@ shared Publish request and channel renewal. Use `unsubscribe_and_wait().await`
 to wait for server cleanup. After a disconnect, subscribe again explicitly.
 See the native subscription examples in the `stonecrab::opcua` module docs.
 
+## Interoperability tests
+
 `interoperability-tested` means the code ran against an independent server.
-OPC UA was checked locally against open62541 v1.5.9. Modbus CI used
+OPC UA was checked against open62541 v1.5.9 and asyncua 2.1.0. Modbus CI used
 pymodbus 3.8.6 (job `interop`) and, over UDP, diagslave 3.6 (job `interop-udp`,
 first hosted run 40830080420, 6 of 6 on 2026-10-29) and, for Modbus RTU over a TCP gateway,
 diagslave 3.6 again (job `interop-rtu`, first hosted run 40838776577, 9 of 9 on

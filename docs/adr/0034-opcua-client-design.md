@@ -1,5 +1,10 @@
 # 0034: OPC UA client design
 ## Status
+Accepted. The [S123 addendum](#s123-addendum-2026-12-13) records the implemented
+scope and evidence. Earlier sections preserve the plans and evidence available
+at the time of each decision.
+
+### Original acceptance
 Accepted (2026-11-03), slice S97 of docs/POST_ALPHA_PLAN.md. Proposed by S76 on
 2026-10-30; acceptance records the maintainer's existing E13/E14/E17/E18/E19/E21/E22
 approvals of that date. E14 is confirmed by S80's measurements and the S88 generator
@@ -292,6 +297,8 @@ through `SubscriptionSender`, and dropping the sender ends the stream.
   still reach `ConnectionUri`, logs and cache keys.
 
 ## Compliance
+
+### At acceptance (S97)
 - Implemented through S96: `crates/stonecrab/src/opcua.rs` and `src/opcua/` as in
   decision 10; the opt-in feature (S83), codec bounds (S86), vendored model and generated
   service subset (S88), lane (S89), None channel/session (S90/S91), Read and extended
@@ -1230,3 +1237,34 @@ range/List hints, exact conversions and native open62541 round-trips are impleme
 Core exact hint validation remains intact; owned requests now discard invalid deep Lists
 iteratively. Write retries are absent. Custom definitions/writes remain S119/S120 and
 secure policy execution remains S101 onward. [S100 evidence](../evidence/opcua-s100.md).
+
+## S123 addendum (2026-12-13)
+
+The [implemented client](../ARCHITECTURE.md#52-opc-ua-client-and-m3-lifecycle)
+uses the AWS-LC backend accepted in [S101](0035-opcua-cryptography.md).
+The driver and connection share one capability value for read, write, typed
+browse and native subscriptions. Ping and device discovery remain unsupported.
+Secure endpoint selection uses the provisioned certificate and the secure
+channel. The `opcua` feature stays outside `default` and `full`. A release
+requires fresh approval.
+
+The [S123 codec checks](../evidence/opcua-s123.md) cover all 14 Java-parity
+requests and 13 responses. `CloseSecureChannel` is one way. The S93 corpus
+now has zero service refusals. Of 23 vectors, 22 reproduce the original
+bytes and one Read uses the documented compact encoding of NodeId 2258.
+Encoding ID 811 now decodes as `DataChangeNotification`. Tests check the
+client handle, Int32 value, source and server timestamps and empty diagnostics.
+
+E19 defines subscription recovery as a typed end followed by caller
+re-subscription. Callers drive renewal and Publish. After a lost transport
+the receiver drains its queue and reports `Disconnected` through `end_reason()`.
+[S121](../evidence/opcua-s121.md) verified this sequence, a new subscription
+and the absence of write replay against open62541 behind Toxiproxy.
+
+[E20](0058-opcua-second-peer.md) adds asyncua 2.1.0 as a separate, hash-pinned
+test process. [S122](../evidence/opcua-s122.md) ran 12 shared client tests
+against it and open62541 v1.5.9. The [S123 contract runs](../evidence/opcua-s123.md)
+used anonymous None sessions on both peers. Each passed 16 applicable cases
+out of 35. The 19 named skips comprise 11 inapplicable cases and eight fault
+cases covered by the scripted responder. This is software interoperability
+evidence only.

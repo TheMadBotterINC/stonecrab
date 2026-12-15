@@ -46,8 +46,9 @@ byte and one uses a documented canonical form.** The adapter fails on any servic
 refusal. The two Write vectors became supported in S100. S115 enabled the five
 remaining vectors in the corpus, including the two Publish responses.
 
-The tests check the decoded `DataChangeNotification` (encoding id 811) in both
-`raw/opc-ua-extension-object` and the data-change Publish response. Each carries
+The tests check the decoded `DataChangeNotification` (encoding id 811) in
+`raw/opc-ua-extension-object`, `raw/opc-ua-notification-message` and the
+data-change Publish response. Each carries
 a single monitored item with client handle 1, an Int32 value of 32, and distinct
 source and server timestamps checked against the pinned XML.
 
@@ -58,8 +59,9 @@ forms decode to the same Read request and the compact result is idempotent. This
 the canonical-output precedent in the first-party built-in vectors and is recorded as
 `OPCUA-DIV-NUMERIC-NODE-ID-ENCODING`; runtime behavior is unchanged.
 
-Two nested event bodies still round-trip as opaque bytes. The monitoring
-parameters contain an `EventFilter` (id 727) and the event Publish response
-contains an `EventNotificationList` (id 916). S118 owns semantic decoding of
-these bodies. These fixtures exercise the private codec. They do not establish
-live subscription delivery or complete fourteen-service parity.
+S118 checks the contents of the nested `EventFilter` (id 727) and
+`EventNotificationList` (id 916). S123 also checks the six upstream service
+requests through the production encoder. The separate [service tests](../../crates/stonecrab/src/opcua/service_tests.rs)
+cover all 14 request types and the 13 corresponding replies, including
+services absent from the XML corpus. See the [independent peer results](../../docs/evidence/opcua-s123.md)
+for the operations exercised over TCP.

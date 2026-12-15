@@ -8,16 +8,10 @@ does not ship is marked **deferred** with the slice or milestone that owns it (m
 are those of SPEC.md 'Delivery milestones', slices those of
 [`ALPHA_PLAN.md`](./ALPHA_PLAN.md)). The upstream baseline is pinned in
 `upstream/manifest.toml`; M0 is not complete. Support levels per capability are in
-[`COMPATIBILITY.md`](./COMPATIBILITY.md). S97 accepts [ADR-0034](./adr/0034-opcua-client-design.md)
-and reconciles OPC UA contracts below. S113 exposes bounded typed OPC UA browse alongside renewal and reconnect.
-S116 and S117 enable native change-of-state subscriptions on one shared Session
-([ADR-0054](./adr/0054-opcua-shared-publish.md)). S118 adds native cyclic
-reports and ordered event delivery
-([ADR-0055](./adr/0055-opcua-cyclic-events.md)). S119 adds custom binary
-structure reads with a bounded Session cache
-([ADR-0056](./adr/0056-opcua-structure-reads.md)). S120 adds the corresponding
-scalar structure writes through the existing staged Write operation
-([ADR-0057](./adr/0057-opcua-structure-writes.md)).
+[`COMPATIBILITY.md`](./COMPATIBILITY.md). Section 5.2 describes the OPC UA
+implementation through S123, including security, native subscriptions and
+recovery. [ADR-0034](./adr/0034-opcua-client-design.md) records the decisions
+and the [M3 evidence](./evidence/opcua-s123.md) records the checks and limits.
 
 This document is the diagram set for the crate. It is organized from the outside in: module map first, then the public contract at the crate root (the core), then the layers beneath it, then the dynamic behavior (state machines and sequences) that the static diagrams cannot show.
 
@@ -75,14 +69,14 @@ flowchart TB
 
         subgraph foundation["Foundation"]
             CORE["<b>crate root</b> (always built)<br/>values , tags , requests , errors , driver traits<br/>no executor, no network"]
-            TRANSPORT["<b>stonecrab::transport</b><br/>feature transport<br/>TCP , deadlines , cancellation<br/>the only Tokio user outside the test kit"]
+            TRANSPORT["<b>stonecrab::transport</b><br/>feature transport<br/>TCP , deadlines , cancellation"]
             CODEC["<b>stonecrab::codec</b> (always built)<br/>bounded readers/writers , bit packing"]
         end
 
         TESTKIT["<b>stonecrab::testkit</b><br/>feature testkit (off by default)<br/>scripted peers , fake clock , golden vectors , contract suite"]
     end
 
-    GEN["<b>codegen</b> (deferred, maintainer tool)<br/>MSpec -> Rust (Java/Maven bootstrap)"]
+    GEN["<b>tools/stonecrab-codegen</b> (maintainer tool)<br/>MSpec -> Rust"]
     XTASK["<b>scripts and mise tasks</b><br/>gates, fuzz, mutants, SBOM"]
 
     APP --> crate
@@ -137,11 +131,11 @@ it, with the exceptions listed after the table.
 | --- | --- | --- | --- | --- |
 | core | crate root | none (always built) | `thiserror`, `bytes` | no executor, no network, no Tokio |
 | `codec` | `stonecrab::codec` | none (always built) | the core | bounded readers and writers |
-| `transport` | `stonecrab::transport` | `transport` | the core, `bytes`, `tokio` (`rt`, `net`, `time`, `sync`, `io-util`) | the only Tokio user outside the test kit; no spawned task |
+| `transport` | `stonecrab::transport` | `transport` | the core, `bytes`, `tokio` (`rt`, `net`, `time`, `sync`, `io-util`) | provides TCP and the clock for the OPC UA client |
 | `sim` | `stonecrab::sim` | `sim` (default) | the core, `tracing` | Tokio-free; depends on neither transport nor codec (D9) |
 | `modbus` | `stonecrab::modbus` | `modbus` (default) | the core, `codec`, `transport`, `tracing` | Modbus TCP reads and writes |
 | `sensors` | `stonecrab::sensors` | `sensors` (default) | the core, `serde`, `toml` | depends on no driver |
-| `opcua` | `stonecrab::opcua` | `opcua` (off) | the core, `transport` | the OPC UA client (milestone M3); since S83 the tag address grammar and since S84 a crate-private connection string parser |
+| `opcua` | `stonecrab::opcua` | `opcua` (off) | the core, `codec`, `transport`, Tokio synchronization, `tracing`, `roxmltree` and the security dependencies in section 10 | TCP client with secure sessions, typed reads and writes, browse and native subscriptions |
 | `testkit` | `stonecrab::testkit` | `testkit` (off) | the core, `transport`, `serde`, `serde_json`, `toml`, `tokio` (`macros`, task spawning for scripted peers) | test fixtures and the contract suite; not a runtime feature |
 
 Where the alpha differs from the graph and the original brief:
@@ -158,14 +152,17 @@ Where the alpha differs from the graph and the original brief:
   explain and to version. The module edges above are the former crate edges, and the
   lint promotions and coverage thresholds that were per crate are per module.
 - **Deferred modules.** `eip` and `s7` (M4), the remaining
-  baseline drivers (M5), the MSpec code generator (M5) and the
+  baseline drivers (M5) and the
   differential runner (M5) do not exist. `xtask` does not exist either: its jobs are shell
   scripts under `scripts/` and mise tasks (ADR-0005). The serial transport (S58) and Modbus
   RTU (S59, inside `modbus`) have shipped; UDP is S61. Each arrives as a module behind its
   own feature; whether a large one is split into its own crate again is a decision for its
   ADR.
 - **Drivers and shared modules.** The simulator depends on the core alone. Modbus and
-  OPC UA depend on transport and codec; OPC UA owns its private service lane (ADR-0034).
+  OPC UA depend on transport and codec. OPC UA owns its private service lane and
+  uses Tokio mutexes to serialize channel renewal and session preparation.
+  The [generator](../tools/stonecrab-codegen/) runs in a separate workspace.
+  Its committed OPC UA service types ship inside the private `opcua::generated` module.
 - **Opt-in.** The defaults give the simulator, Modbus TCP and the sensor profiles; a build
   that wants less turns the defaults off and picks features (section 10).
 
@@ -188,7 +185,7 @@ Behavioral compatibility, not structural translation. This table is the index in
 | `PlcResponseCode` | `ProtocolStatus` + `ItemError` | Original protocol status kept beside the normalized error. |
 | `PlcSubscriptionRequest` | `SubscribeRequest` → `Subscription` | Bounded delivery; `QueuePolicy` and `LossCounters` are mandatory. |
 | `PlcBrowseRequest` | `BrowseRequest` / `BrowseResponse` | Distinct from discovery; unsupported → `ErrorKind::Unsupported`. |
-| `PlcDiscoveryRequest` | `DiscoverRequest` / `DiscoveredDevice` | Never enabled by merely importing a crate. |
+| `PlcDiscoveryRequest` | `Operation::Discover` | Capability query only. The public traits have no device discovery method. |
 | `PlcConnectionException` etc. | `PlcError { kind: ErrorKind, … }` | One error type; `ErrorKind` is the discriminator. |
 | `CompletableFuture<T>` | `OpFuture<T>` | Cancellation semantics documented per operation. |
 | MSpec protocol definitions | `codegen` output in each driver module | Source revision, generator version, and options recorded with output. |
@@ -234,7 +231,7 @@ classDiagram
         +write(req: WriteRequest) OpFuture~WriteResponse~
         +subscribe(req: SubscribeRequest) OpFuture~Subscription~
         +browse(req: BrowseRequest) OpFuture~BrowseResponse~
-        +discover(req: DiscoverRequest) OpFuture~Vec~DiscoveredDevice~~
+        +ping() OpFuture~()~
         +close() OpFuture~()~
     }
 
@@ -301,6 +298,7 @@ classDiagram
         +subscribe: SubscriptionMode
         +browse: bool
         +discover: bool
+        +ping: bool
         +max_items_per_request: Option~NonZeroUsize~
         +max_pdu_bytes: Option~NonZeroUsize~
         +concurrency: NonZeroUsize
@@ -403,10 +401,8 @@ named `BrowseRequest` queries, correlated `BrowseResult` outcomes and flat `Brow
 lists with parent indices and truncation in `BrowseResponse` (ADR-0049). OPC UA supports typed
 browse and subtree filtering (ADR-0051). Discover is
 undeclared until a concrete contract exists (ADR-0001).
-The driver owns its concurrency model: Modbus serializes through ConnectionGuard;
-OPC UA pipelines through its bounded private lane, without a spawned reader task.
-ADR-0034 decisions 6–9 define the accepted M3 target and section 5.2 separates it from
-current S100 behavior.
+The driver owns its concurrency model. Modbus serializes through `ConnectionGuard`.
+OPC UA pipelines requests through its bounded private lane (section 5.2).
 
 `DriverRegistry` is populated at setup time: `register(&mut self, Arc<dyn Driver>)
 -> Result<()>` (a duplicate scheme is `InvalidConfig`), `driver(&str)`, `schemes()` (sorted),
@@ -591,17 +587,15 @@ than 1 before any I/O: several elements are a range selection in the address
 `String` and `Duration`, with `value_type()`, `as_bool`, `as_i64`, `as_u64` and `as_f64`
 (integer access never silently widens a counter to floating point); `SignedDuration`,
 `Date`, `TimeOfDay` and `DateTime` follow (ADR-0021), then `List(Vec<PlcValue>)`, the
-value of a Modbus range selection (ADR-0022). **Deferred:** `Bytes`, `Struct` and `Raw`
-(and `RawValue` with them): ADR-0006 keeps the unscaled typed value in `Measurement.raw`
-and the received register bytes on a decode failure's `ProtocolStatus` instead, and the
-structured values wait for an ADR before their first consumer (section 11). `ByteOrder` and
-`WordOrder` are exhaustive two-variant enums. The diagram is not redrawn.
+value of a Modbus range selection (ADR-0022). `Raw` and `RawValue` remain deferred.
+ADR-0006 keeps the unscaled typed value in `Measurement.raw` and the received register
+bytes on a decode failure's `ProtocolStatus`. `ByteOrder` and `WordOrder` are exhaustive
+two-variant enums.
 
-**Accepted M3 value additions (E18, S98).** Append Bytes after List in PlcValue and
-PlcValueType to preserve existing ordering; add a bounded ordered-field Struct. Guid,
-NodeId, QualifiedName and StatusCode stay String representations; LocalizedText becomes
-a two-field Struct. These additions require their own ADR amending ADR-0006/ADR-0025
-and ship in S98 under ADR-0036.
+**M3 value additions (E18, S98).** ADR-0036 appends `Bytes` and `Struct` after
+`List` in `PlcValue` and `PlcValueType`, preserving the earlier ordering.
+OPC UA maps Guid, NodeId, QualifiedName and StatusCode to strings and LocalizedText
+to a two-field structure. Custom structures use the same bounded, ordered fields.
 
 ### 3.3 Requests, responses, and errors
 
@@ -790,6 +784,7 @@ classDiagram
         Browse
         Discover
         Close
+        Ping
     }
 
     ReadRequest "1" *-- "1..*" Tag
@@ -1176,9 +1171,9 @@ function panics on any input.
 **Added by M3 (S86):** `CountLimit` and `RecursionLimit`, the bounds the OPC UA codec enforces
 on an array count and on nesting (ADR-0034 decision 5).
 
-**Deferred:** `InvalidChecksum`, the `Checksum` trait and `Crc16Modbus`
-(M2, with Modbus RTU); `MessageCodec`, `GenerationManifest` and `MspecFeatureMatrix`
-(M5: nothing is generated, the Modbus PDUs are hand-written from `modbus.mspec`, D6).
+The shared codec omits the diagram's `InvalidChecksum`, `Checksum`, `Crc16Modbus`,
+`MessageCodec`, `GenerationManifest` and `MspecFeatureMatrix`. OPC UA uses
+generated service bodies with hand-written built-ins and framing (ADR-0034).
 
 ---
 
@@ -1542,61 +1537,102 @@ runs the same contract suite as `stonecrab::modbus`, as the note beside the diag
 
 ---
 
-### 5.2 OPC UA client and accepted M3 lifecycle (ADR-0034, S97)
+### 5.2 OPC UA client and M3 lifecycle
 
-**Shipped through S100:** the opt-in opcua feature provides a public driver/address
-surface, binary codecs and 28 generated service cases, TCP framing, a bounded pipelined
-lane, anonymous None connect/read/close, chunking, extended scalar/array/matrix values,
-and endpoint selection/overrides. A private GetEndpoints exchange is interoperability-tested;
-automatic secure discovery remains S106. Username sessions under None require explicit
-allow-insecure-credentials=true. Secure policies and certificate identities are refused
-before I/O until their assigned slices. The public address surface includes OpcuaIdentifier,
-OpcuaAttribute, OpcuaDataType and OpcuaAddress::MAX_TEXT_BYTES, ratified in ADR-0034
-decision 9. Support evidence remains in COMPATIBILITY and the OPC UA parity record.
+The opt-in [OPC UA module](../crates/stonecrab/src/opcua.rs) exposes `OpcuaDriver`,
+`OpcuaAddress`, `OpcuaIdentifier`, `OpcuaAttribute` and `OpcuaDataType`.
+`OpcuaAddress::MAX_TEXT_BYTES` bounds address text. The driver and its
+connections report the same [capabilities](../README.md#capability-matrix).
+They support read, write, typed browse and native subscriptions. Ping and
+device discovery are unavailable. Writes require `access=read-write` and
+server permission.
 
-When Read receives a local scalar binary ExtensionObject, it matches the
-encoding ID to a cached layout or requests the type definition. A missing
-match triggers legacy dictionary lookup on the same Session. These lookups
-share the value request's deadline and cancellation token. Successful decoding
-returns an ordered Struct. An unresolved body retains its encoding ID and bytes.
-Only the original value response supplies the sample time and status.
+#### Wire and data model
 
-For a scalar Struct write, resolve the variable's declared type and default
-binary encoding without fetching its value. A valid writable layout can be
-reused only for that variable on the same Session. Validate supplied names
-and encode fields in declaration order before including the item in the
-ordinary Write request. A lost reply leaves the transmitted items Unknown.
+The private codec combines hand-written bounded binary types, framing and
+chunking with 63 generated body cases. The 14 services used by the pinned
+Java client have 14 request bodies and 13 responses. `CloseSecureChannel`
+is one way. The private request lane correlates concurrent exchanges by
+request ID and checks the response handle. [Typed browse](./adr/0051-opcua-typed-browse.md)
+returns a bounded hierarchy with access flags, variable metadata and explicit
+truncation. A caller can filter a subtree and use returned addresses for reads.
 
-Operations drive channel renewal and session-expiry recovery (S109). For all three
-native subscription kinds, `Subscription::recv` drives one shared Publish
-request on the same lane as Read, Write and Browse. The Session routes replies
-by subscription ID, acknowledges only processed sequences and counts loss.
-Each consumer has a bounded queue. A slow consumer can pause further Publish
-requests while reads continue. Drop and synchronous unsubscribe queue deletion
-for the next caller. `unsubscribe_and_wait` waits for the server response.
+The driver reads and writes scalars, arrays and matrices. For a local scalar
+binary `ExtensionObject`, [Read](./adr/0056-opcua-structure-reads.md) checks
+the session cache, then tries the type definition and a legacy dictionary.
+These lookups share the request's deadline and cancellation token. A resolved
+body becomes an ordered `PlcValue::Struct`. An unresolved body retains its
+encoding ID and bytes. The original value response supplies the sample time
+and status.
 
-For cyclic subscriptions, each receiver drives its own timer. It reports cached
-samples in request order and preserves their original times and status. Event
-subscriptions monitor EventNotifier with ordered BaseEventType select clauses.
-Each EventFieldList becomes an individual queue entry or item error, subject
-to the chosen queue policy. The public EventPump in ADR-0031 reads named
-batches on connections or cache leases.
+For a scalar structure, [Write](./adr/0057-opcua-structure-writes.md) resolves
+the variable's declared type and default binary encoding without fetching
+its value. A writable layout can be reused only for that variable on the
+same session. The driver checks the field names and encodes the values in
+declaration order before staging the item in the ordinary Write request.
 
-D15 applies: OPC UA spawns no reader or renewal task. Without a caller, nothing renews;
-an idle channel/session may lapse and the next operation recovers through a new session.
-S110 repeats the full handshake after transport loss, fails pending requests Disconnected,
-and never replays an ambiguous write. Native subscriptions (S114/S117) retain queued
-events, then recv returns None with typed Disconnected available through end_reason();
-the caller subscribes again after reconnect. Automatic subscription re-creation,
-Republish and TransferSubscriptions are outside M3. An owned idle-renewal task remains
-a later opt-in extension; Modbus's existing supervisor is unchanged.
+#### Secure connections and identities
 
-E21 requires server-certificate-file for a secure policy; discovery runs on that secure
-channel. A trust store or tls.verify=false alone cannot replace that file, and a discovered
-certificate is never a trust anchor. E22 keeps the explicit port requirement and refuses
-URI credentials; tls.verify=false is an explicit recorded opt-in. Loading/trust and
-protected identities remain S103/S104/S108. E17 keeps opcua outside default/full and
-0.3.0 unchanged during M3; a release version requires separate approval.
+A URI must name the port. `Basic256Sha256` with `SIGN_ENCRYPT` is the default.
+The client supports this policy, `Aes128_Sha256_RsaOaep` and
+`Aes256_Sha256_RsaPss` in both `SIGN` and `SIGN_ENCRYPT`. It rejects the
+deprecated `Basic128Rsa15` and `Basic256` policies. Unprotected sessions require
+an explicit `security-policy=NONE` (E16, E22).
+
+Secure policies require a PEM application certificate chain and matching
+unencrypted PKCS#8 key in `tls.keystore`, plus a DER or PEM server certificate
+in `server-certificate-file`. The [trust verifier](./adr/0042-opcua-server-trust.md)
+uses configured anchors or the provisioned leaf as a pin. Explicit
+`tls.verify=false` logs a warning and bypasses trust validation. The bootstrap
+certificate and matching server identity are still required. With discovery
+enabled, `GetEndpoints` runs on the secure channel before session creation.
+The response cannot introduce a trust anchor (E21).
+
+The driver supports anonymous, username and X.509 user identities. Pass
+credentials separately from the URI. The [selected token policy](./adr/0046-opcua-protected-identity-tokens.md)
+determines password encryption and user signatures. An unprotected username
+token requires `allow-insecure-credentials=true`, even on an encrypted channel.
+The client refuses plain username tokens on `SIGN` and refuses X.509 tokens
+with an effective policy of None.
+
+#### Caller-driven lifecycle and recovery
+
+Operations and `Subscription::recv` drive the private `opcua::pump` on the
+injected clock. There is no background reader or renewal task. Callers share
+a [channel renewal](./adr/0047-opcua-caller-driven-renewal.md)
+on the existing socket when the token is due. After idle channel or session
+expiry the next operation opens a fresh session. After transport loss the
+[reconnect policy](./adr/0048-opcua-request-driven-reconnect.md) governs backoff
+and attempts. An operation can make one fresh handshake attempt within its
+deadline. Pending requests keep the outcome of the old session. A write whose
+reply is lost after possible transmission stays `Unknown` and is never replayed.
+
+Native subscriptions require two pending request slots at minimum. They share
+[one outstanding Publish](./adr/0054-opcua-shared-publish.md) per session.
+`Subscription::refused()` lists individual setup failures. The session
+routes replies by subscription ID, acknowledges processed sequences
+and counts loss. A slow receiver can pause Publish while reads continue.
+[Change, cyclic and event delivery](./adr/0055-opcua-cyclic-events.md) use
+bounded queues. Cyclic reports repeat available samples in request order
+with their original timestamps and status. Events use ordered field selections.
+Drop and synchronous unsubscribe queue server deletion for the next caller.
+`unsubscribe_and_wait().await` waits for cleanup.
+
+**Subscription recovery (E19)** means a typed end followed by caller
+re-subscription. After transport loss, queued items drain, `recv()` returns
+`None` and `end_reason()` reports `Some(ErrorKind::Disconnected)`. The caller
+subscribes again on a fresh session. The old receiver stays closed. Automatic
+re-creation, Republish and TransferSubscriptions are outside M3.
+
+#### Evidence and scope
+
+[S121](./evidence/opcua-s121.md) exercised eight transport faults against
+open62541 through Toxiproxy on anonymous None sessions. [S122](./evidence/opcua-s122.md)
+ran 12 shared tests against open62541 v1.5.9 and asyncua 2.1.0, including secure
+sessions and renewal. [S123](./evidence/opcua-s123.md) ran the public contract
+on anonymous None sessions. Each peer passed 16 of 35 cases, with 19 named
+skips. The [compatibility matrix](./COMPATIBILITY.md) records the evidence
+level for each operation. No physical hardware was involved.
 
 ---
 
@@ -2179,9 +2215,8 @@ stateDiagram-v2
 - **Driver-specific concurrency.** ConnectionGuard owns at most `max_pending_requests`
   admitted requests, with one exchange active; one more is `Backpressure` before I/O.
   The Modbus connection and simulator each allow one read in flight and refuse another
-  with `Backpressure`. OPC UA uses its own bounded pipelined lane (ADR-0034), not this
-  single-flight guard. Its accepted caller-driven renewal/reconnect target is in 5.2;
-  those lifecycle steps remain S109/S110.
+  with `Backpressure`. OPC UA uses a bounded pipelined lane and the
+  caller-driven renewal and reconnect path in section 5.2.
 - **`close`** is bounded by `Timeouts.request`, always ends `Closed` and wakes every wait
   the guard owns.
 
@@ -2226,10 +2261,9 @@ cancelled token (`Cancelled`), a non-Modbus address (`InvalidAddress`), a tag co
 (`InvalidConfig`) and a batch over the item budget (`ResourceLimit`), and an expired
 request deadline is `Timeout` before the wire. `Queued` is the guard's admission queue; the
 connections themselves answer a concurrent request with `Backpressure` rather than queueing
-it. The write rows of the diagram apply to the simulator only (Modbus writes follow the
-same rows since S46), subscribe requests are served by polling since S55, and browse
-requests do not exist (M3). A read that
-times out is retried per `RetryPolicy` (default one attempt), a write never.
+it. The simulator and Modbus support writes and polling subscriptions.
+OPC UA uses staged writes, native subscriptions and bounded browse (section 5.2).
+A timed-out read follows `RetryPolicy` (default one attempt). Writes are never retried.
 
 ---
 
@@ -2270,7 +2304,7 @@ sequenceDiagram
     T->>Dev: TCP SYN
     Dev-->>T: SYN/ACK
     T-->>Guard: Box<dyn Transport>
-    Note over Guard: Modbus TCP has no protocol handshake.<br/>OPC UA uses its private lane, not ConnectionGuard.<br/>Its connect includes HEL, OPN, CreateSession and ActivateSession.
+    Note over Guard: Modbus TCP has no protocol handshake.<br/>OPC UA connect includes HEL, OPN, optional secure GetEndpoints,<br/>CreateSession and ActivateSession.
     Guard->>Guard: state = Connected
     Drv-->>Reg: Box<dyn Connection>
     Reg-->>App: Box<dyn Connection>
@@ -2371,7 +2405,7 @@ sequenceDiagram
     Dev-->>T: SYN/ACK
     Guard->>Guard: state = Connected
     Guard->>Sub: event StateChanged(Connected)
-    Note over Guard,Sub: Polling subscriptions resume on the next tick.<br/>OPC UA native subscriptions end Disconnected (S117).<br/>Caller re-subscribes after reconnect; no automatic re-creation.
+    Note over Guard,Sub: Polling subscriptions resume on the next tick.<br/>OPC UA receivers drain and end Disconnected (E19).<br/>The caller subscribes again after reconnect.
     opt max_attempts reached
         Guard->>Guard: state = Failed(Disconnected)
         Guard->>Sub: event Ended(Disconnected)
@@ -2493,7 +2527,7 @@ opens no socket).
 | `sensors` | `stonecrab::sensors`, profiles and the TOML loader | `serde` and `toml` | yes |
 | `full` | the same set as the defaults, spelled out; the `profile_read` example requires it | `sim`, `modbus` and `sensors` | no |
 | `transport` | `stonecrab::transport`, deadline-bounded transports and `TcpTransport` | Tokio (`rt`, `net`, `time`, `sync`, `io-util`) | no (on through `modbus`) |
-| `opcua` | `stonecrab::opcua`, anonymous None connect/read/close, chunking, extended values and endpoint selection through S96; accepted M3 target in ADR-0034/section 5.2 | `transport` (so Tokio); security dependencies join in S101 | no (outside `full` too) |
+| `opcua` | `stonecrab::opcua`, the client described in section 5.2 | `transport`, `tracing`, `roxmltree`, `getrandom`, `aws-lc-rs`, `aws-lc-sys`, `rustls-webpki` and `rustls-pki-types` | no (outside `full` too) |
 | `testkit` | `stonecrab::testkit`, fixtures and the driver contract suite; not a runtime feature | `transport`, `serde`, `serde_json`, `toml`, Tokio `macros` | no |
 
 `cargo add stonecrab` therefore gives the simulator, Modbus TCP and the sensor profiles.
@@ -2504,13 +2538,14 @@ every combination builds and exposes its traits and types. The quality gates run
 `--all-features`; a plain `cargo test` runs the reduced suite without the `testkit`
 tests (ADR-0018).
 
-**Deferred (not declared):** the features `eip`, `s7`, `ads` and `slmp`, and the
-transport feature `udp`. They arrive with their modules (EtherNet/IP and S7 in M4, UDP with
-S61). `opcua` is declared since S83 (decision E17): off by default and not part of `full`,
-as `tls` is; the cryptography dependencies of its security policies join it with their
-slices (ADR-0035). Declared since the alpha: `serial` (S58; `modbus` enables it since
-S59, which ships RTU inside `modbus` rather than behind a `modbus-rtu` feature), and
-`boards` and `adapters-linux` (S63).
+The `opcua` feature is opt-in even with `full` (E17). Every build enabling
+it compiles the native AWS-LC backend, including clients that use only None
+([ADR-0035](./adr/0035-opcua-cryptography.md)). The published 0.3.0 release
+predates this feature. A new release requires separate approval.
+
+The `modbus` feature enables `serial` for RTU and ASCII. UDP is part of
+`transport`. Later additions include `boards`, `adapters-linux` and `tls`.
+The features `eip`, `s7`, `ads` and `slmp` remain deferred.
 
 ---
 
@@ -2518,8 +2553,6 @@ S59, which ships RTU inside `modbus` rather than behind a `modbus-rtu` feature),
 
 - Exact MSpec constructs supported at M1 (decided in M0 inventory).
 - Whether `PlcValue::Date/Time/DateTime` are `std::time::SystemTime`-based or a dedicated calendar type (decided by an ADR before M1; `chrono`/`time`/`jiff` are not permitted in the core by default).
-- OPC UA client structure is decided by accepted ADR-0034 (S97); security-backend
-  implementation acceptance remains ADR-0035/S101. Later-slice tests determine support.
 - The C ABI, dynamic loading, and `no_std` subsets (post-M5 extensions).
 
 ## S98 value and metadata addendum
@@ -2539,10 +2572,10 @@ Registry connect_with attaches Credentials after driver/URI validation. Cache pr
 resolve credentials outside locks only for a new open; None retains driver config and
 errors fail without anonymous fallback. Reuse is by unchanged credential-free URI text;
 remove/close or create another cache before changing its principal. Debug prints only
-provider presence. Credentials preserves its public fields with a private discriminator
-and public CredentialIdentity; X509 paths are represented but not loaded until S103/S108.
-Plain username activation requires explicit opt-in and effective token policy None;
-protected selected token policies are refused without downgrade.
+provider presence. `Credentials::x509` supplies separate paths to the user
+certificate (DER or PEM) and its unencrypted RSA PKCS#8 PEM private key.
+The client loads and checks both before transport I/O. See section 5.2 for
+the application certificate and token policy rules.
 
 ### Staged OPC UA writes (S100, ADR-0038)
 

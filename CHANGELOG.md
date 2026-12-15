@@ -5,6 +5,11 @@ Changelog. Stonecrab is one crate, so each release has one section. `stonecrab` 
 specification-stage placeholder.
 
 ## Unreleased
+- **Test evidence (S123)** The [OPC UA milestone checks](docs/evidence/opcua-s123.md)
+  verify matching driver and connection capabilities, all 14 service
+  requests and 23 upstream vectors. The public contract now runs against
+  open62541 and asyncua. The cross job reports Linux ARM binary sizes
+  for Modbus alone and with OPC UA enabled.
 - **Test evidence (S122)** The [asyncua suite](interop/asyncua/README.md)
   verifies the same 12 OPC UA client cases as open62541, including
   secure sessions, credentials, renewal, reads, writes, browse and

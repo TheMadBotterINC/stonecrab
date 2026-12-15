@@ -304,6 +304,38 @@ mod tests {
         OpcuaDriver::configuration(uri).expect("a valid connection string")
     }
 
+    #[test]
+    fn opcua_capabilities_readme_table_matches_value() {
+        let caps = OpcuaDriver::new().capabilities();
+        let yes_no = |supported| if supported { "yes" } else { "no" };
+        let row = format!(
+            "| OPC UA | {} | {} | {:?} | {} | {} | {} |",
+            yes_no(caps.read),
+            yes_no(caps.write),
+            caps.subscribe,
+            yes_no(caps.browse),
+            yes_no(caps.ping),
+            yes_no(caps.discover),
+        );
+        let header = "| Driver | Read | Write | Subscribe | Browse | Ping | Discover |";
+        for (name, readme) in [
+            ("workspace", include_str!("../../../../README.md")),
+            ("crate", include_str!("../../README.md")),
+        ] {
+            let mut lines = readme.lines();
+            assert!(lines.any(|line| line == header), "{name} capability table");
+            assert_eq!(
+                lines.next(),
+                Some("| --- | --- | --- | --- | --- | --- | --- |")
+            );
+            let rows = lines
+                .take_while(|line| line.starts_with('|'))
+                .filter(|line| line.starts_with("| OPC UA |"))
+                .collect::<Vec<_>>();
+            assert_eq!(rows, [row.as_str()], "{name} OPC UA capabilities");
+        }
+    }
+
     // Hosted fuzz job 151266031740 hit a stale accepted-key list. The harness
     // checks the longest valid UTF-8 prefix, including this legal queue size.
     #[test]

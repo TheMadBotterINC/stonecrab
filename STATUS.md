@@ -8,6 +8,37 @@ its own commit; the slice log below records what each one landed.
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
 
+## OPC UA milestone M3 (S123, 2026-12-13)
+
+The [S123 workflow](https://github.com/TheMadBotterINC/stonecrab/actions/runs/49205059293)
+passed the software exit checks on `a0661c0`. The opt-in client supports
+read, write, browse and native subscriptions. Writes require read-write
+access. Ping and device discovery remain unavailable. The
+[operation matrix](docs/COMPATIBILITY.md#opc-ua-operations) separates
+live evidence from scripted and codec checks.
+
+- Both independent servers passed the 16 applicable public contract cases.
+  Run `mise run interop-opcua-contract` for the reports and named skips.
+- All 14 request types and 13 replies round-trip. The 23 upstream vectors
+  decode with zero refusals and one documented canonical Read.
+- The original 195 parity assignments are accounted for. E16 defers five
+  and 190 are implemented. Across all current OPC UA rows, 211 are
+  implemented and 38 have explicit deferral reasons.
+- The handwritten OPC UA line gate covered all 14,015 lines. The
+  [verification record](docs/evidence/opcua-s123.md) includes branch
+  coverage and the [ARM size comparison](docs/evidence/opcua-s123.md#arm-binary-sizes).
+  The stripped registry example grew by 2.69 MiB on AArch64 and 1.75 MiB
+  on ARMv7. Target memory use remains unmeasured.
+
+Under E19, a native subscription drains queued events and ends with
+`Disconnected` after transport loss. The caller reconnects through a new
+operation and subscribes again. This meets the subscription recovery
+requirement in [SPEC](docs/SPEC.md#mandatory-failure-cases). Automatic
+restoration, Republish and TransferSubscriptions remain outside M3.
+
+Hardware verification remains deferred under E4. The published 0.3.0
+crate predates OPC UA. Any release requires fresh approval.
+
 ## Second OPC UA peer (S122, 2026-12-13)
 
 Run the [asyncua suite](interop/asyncua/README.md) with
@@ -23,10 +54,6 @@ encrypted channel. The driver retains its existing defaults.
 Python checks cover every statement and branch of the two peer modules.
 The Rust gate covers all 13,987 handwritten OPC UA lines. The package
 still matches all 285 reviewed paths. Hardware remains unverified.
-
-Next is S123, the M3 exit review of capabilities, service parity, both
-peer contracts, cross-build size and remaining compatibility claims.
-Any release needs separate approval.
 
 ## OPC UA transport recovery (S121, 2026-12-13)
 
