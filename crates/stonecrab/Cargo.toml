@@ -321,6 +321,10 @@ name = "opcua_address"
 required-features = ["opcua"]
 
 [[test]]
+name = "opcua_interop_toxiproxy"
+required-features = ["opcua"]
+
+[[test]]
 name = "opcua_properties"
 required-features = ["opcua"]
 

@@ -304,6 +304,18 @@ mod tests {
         OpcuaDriver::configuration(uri).expect("a valid connection string")
     }
 
+    // Hosted fuzz job 151266031740 hit a stale accepted-key list. The harness
+    // checks the longest valid UTF-8 prefix, including this legal queue size.
+    #[test]
+    fn fuzz_opcua_connection_string_4f5faee0() {
+        let input = include_bytes!(
+            "../../../../fuzz/corpus/fuzz_opcua_connection_string/regression_subscription_queue_size"
+        );
+        let prefix = input.utf8_chunks().next().unwrap().valid();
+        assert_eq!(prefix, "opcua://facyke:4840?subscription-queue-size=6");
+        assert_eq!(options_of(&config_of(prefix)).subscription_queue_size, 6);
+    }
+
     #[test]
     fn opcua_config_request_timeout_default_is_30000() {
         let config = config_of("opcua://host:4840");

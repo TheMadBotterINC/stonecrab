@@ -382,6 +382,35 @@ jobs:
           path: target/interop-evidence/open62541/
       - run: interop/open62541/interop.sh stop
         if: ${{ always() }}
+  interop-opcua-toxi:
+    # Exercise real transport faults against open62541 v1.5.9 behind Toxiproxy 2.13.0
+    # (S121). The script pins the images, checks the exact test count and runs tshark
+    # on plaintext traffic. Run locally with `mise run interop-opcua-toxi`.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 tag, 2026-10-16
+        with:
+          toolchain: "1.99.1"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.148
+      - run: interop/opcua-toxi/interop.sh build
+      - run: interop/opcua-toxi/interop.sh start
+      - run: interop/opcua-toxi/interop.sh wait
+      - run: interop/opcua-toxi/interop.sh capture
+      - run: interop/opcua-toxi/interop.sh tests
+      - run: interop/opcua-toxi/interop.sh check
+        if: ${{ always() }}
+      - run: interop/opcua-toxi/interop.sh evidence
+        if: ${{ always() }}
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: interop-opcua-toxi-evidence
+          path: target/interop-evidence/opcua-toxi/
+      - run: interop/opcua-toxi/interop.sh stop
+        if: ${{ always() }}
   interop-modbus-tk:
     # The driver against a scripted multi-unit server: modbus-tk 1.1.5 in Docker, a first-party
     # script built from interop/modbus-tk/ on the python:3.12-slim image pinned by digest (slice

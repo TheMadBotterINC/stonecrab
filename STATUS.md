@@ -8,6 +8,25 @@ its own commit; the slice log below records what each one landed.
 Stonecrab is a Rust industrial protocol client with a common connection API and
 a sensor pipeline for turning device readings into timestamped measurements.
 
+## OPC UA transport recovery (S121, 2026-12-13)
+
+Run [the eight fault cases](interop/opcua-toxi/README.md) with
+`mise run interop-opcua-toxi`. They cover timeouts, late replies,
+resets, sliced and truncated chunks, a paused peer and server restarts.
+An independent observer confirmed that a write took effect despite a
+lost reply. After restart the driver reconnected without replaying it.
+The old native subscription ended with `Disconnected` and a new one
+delivered a sample.
+
+The [verification record](docs/evidence/opcua-s121.md) covers three local
+Docker runs, plaintext framing and full handwritten OPC UA line coverage.
+The peer used anonymous None sessions. Hardware and protected transport
+recovery remain unverified. Both Windows toolchains passed the existing
+128 KiB deep-write test after the stack fix in `a4789e0`.
+
+Next is S122, running the shared OPC UA cases against a second independent
+server using asyncua.
+
 ## Custom OPC UA structure writes (S120, 2026-12-13)
 
 Callers can [write a scalar structure](crates/stonecrab/docs/components/opcua.md#custom-structure-writes)
@@ -23,9 +42,6 @@ OPC UA lines and all 76 measured branch outcomes on changed lines were
 covered. The independent structure test used an anonymous session with
 SecurityPolicy None. Protected structure writes, hardware and hosted CI
 remain unverified.
-
-Next is S121, testing transport failures and recovery on a real clock
-with Toxiproxy in front of open62541.
 
 ## Custom OPC UA structure reads (S119, 2026-12-13)
 
